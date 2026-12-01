@@ -25,6 +25,23 @@ def pump_until(app, predicate, timeout=9):
     assert predicate(), "Desktop workflow did not reach the expected state"
 
 
+# Completion-only hang guard for the owned lab workload. Derived from the
+# worker's actual launch arguments: the deliberate pauses (--files x --delay,
+# 60 x 0.10 = 6.0 s) plus a fixed allowance for start-up, per-file I/O and event
+# processing. Observed full runs took 7.2-15.7 s on the development host
+# (M4 Step 4A/4B evidence). Bounded: a worker that never completes still fails.
+LAB_COMPLETION_ALLOWANCE_SECONDS = 24.0
+
+
+def lab_completion_deadline(controller) -> float:
+    arguments = controller.process.arguments()
+    files = int(arguments[arguments.index("--files") + 1])
+    delay = float(arguments[arguments.index("--delay") + 1])
+    assert 1 <= files <= 1000 and 0.01 <= delay <= 5.0, arguments
+    assert files * delay <= 60.0, "Lab test workloads must stay short; review this deadline"
+    return files * delay + LAB_COMPLETION_ALLOWANCE_SECONDS
+
+
 def create_window(tmp_path):
     app = QApplication.instance() or QApplication([])
     app.setStyleSheet(STYLESHEET)
@@ -43,6 +60,7 @@ def test_default_alert_only_review_acknowledgement_export_and_rule_settings(tmp_
         assert not window.auto_contain.isChecked()
         QTest.mouseClick(window.nav_buttons[2], Qt.MouseButton.LeftButton)
         QTest.mouseClick(window.suspicious_button, Qt.MouseButton.LeftButton)
+        completion_deadline = lab_completion_deadline(controller)
         pump_until(app, lambda: controller.lab["first_high_at"] is not None)
         assert controller.lab["status"] == "Running"
         assert controller.lab["contained_at"] is None
@@ -74,7 +92,7 @@ def test_default_alert_only_review_acknowledgement_export_and_rule_settings(tmp_
         window.refresh_tables()
         assert window.events_table.rowCount() == 0
 
-        pump_until(app, lambda: not controller.lab_active)
+        pump_until(app, lambda: not controller.lab_active, completion_deadline)
         assert controller.lab["status"] == "Completed", errors
         assert controller.lab["completed"] == 60
         assert controller.lab["contained_at"] is None

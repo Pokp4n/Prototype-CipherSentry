@@ -39,6 +39,23 @@ def pump_until(application, predicate, timeout=10.0, description="expected state
     assert predicate(), f"Timed out waiting for {description}"
 
 
+# Completion-only hang guard for the owned lab workload. Derived from the
+# worker's actual launch arguments: the deliberate pauses (--files x --delay,
+# 60 x 0.10 = 6.0 s) plus a fixed allowance for start-up, per-file I/O and event
+# processing. Observed full runs took 7.2-15.7 s on the development host
+# (M4 Step 4A/4B evidence). Bounded: a worker that never completes still fails.
+LAB_COMPLETION_ALLOWANCE_SECONDS = 24.0
+
+
+def lab_completion_deadline(controller) -> float:
+    arguments = controller.process.arguments()
+    files = int(arguments[arguments.index("--files") + 1])
+    delay = float(arguments[arguments.index("--delay") + 1])
+    assert 1 <= files <= 1000 and 0.01 <= delay <= 5.0, arguments
+    assert files * delay <= 60.0, "Lab test workloads must stay short; review this deadline"
+    return files * delay + LAB_COMPLETION_ALLOWANCE_SECONDS
+
+
 def pump_for(application, seconds):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -62,6 +79,7 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     controller, errors = live_controller
     controller.save_settings(75, True)
     controller.start_lab("suspicious")
+    completion_deadline = lab_completion_deadline(controller)
     pump_until(qt_application, lambda: controller.lab["status"] in {"Contained", "Failed"}, 6, "automatic containment")
     assert controller.lab["status"] == "Contained", errors
     paused_count = controller.lab["completed"]
@@ -77,7 +95,7 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     assert controller.lab["completed"] == paused_count
 
     controller.resume_lab()
-    pump_until(qt_application, lambda: not controller.lab_active, 9, "resumed worker to finish")
+    pump_until(qt_application, lambda: not controller.lab_active, completion_deadline, "resumed worker to finish")
     assert controller.lab["status"] == "Completed", errors
     assert controller.lab["completed"] == 60
     assert controller.lab["released"] is True
@@ -156,7 +174,9 @@ def test_default_alert_only_reports_high_risk_without_containment(live_controlle
     controller, errors = live_controller
     assert controller.settings["response_mode"] == "alert_only"
     controller.start_lab("suspicious")
-    pump_until(qt_application, lambda: controller.lab["status"] in {"Completed", "Failed"} and not controller.lab_active, 10)
+    completion_deadline = lab_completion_deadline(controller)
+    pump_until(qt_application, lambda: controller.lab["status"] in {"Completed", "Failed"} and not controller.lab_active,
+               completion_deadline)
     assert controller.lab["status"] == "Completed", errors
     assert controller.lab["completed"] == 60
     assert controller.lab["peak_score"] >= 75
