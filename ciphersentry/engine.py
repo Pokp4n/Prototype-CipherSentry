@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from .block_entropy import BlockEvidence
+from .file_header import HeaderEvidence
 
 INDICATORS = ("frequency", "entropy", "operations", "spread", "context")
 DEFAULT_WEIGHTS = {"frequency": 30, "entropy": 35, "operations": 25, "spread": 10, "context": 0}
@@ -138,18 +139,29 @@ class FileEvent:
     # exported but never read by the scoring code. Dictionaries from exports or
     # IPC are validated strictly; invalid evidence is refused, not repaired.
     block_entropy: BlockEvidence | None = None
+    # Optional file-header signature evidence (M3B Step 1b, file-header-v1).
+    # Recorded and exported, never read by the scoring code; validated strictly.
+    file_header: HeaderEvidence | None = None
 
     def __post_init__(self):
         if isinstance(self.block_entropy, dict):
             object.__setattr__(self, "block_entropy", BlockEvidence.from_dict(self.block_entropy))
         elif self.block_entropy is not None and not isinstance(self.block_entropy, BlockEvidence):
             raise ValueError("block_entropy must be block-entropy evidence, an evidence object, or null")
+        if isinstance(self.file_header, dict):
+            object.__setattr__(self, "file_header", HeaderEvidence.from_dict(self.file_header))
+        elif self.file_header is not None and not isinstance(self.file_header, HeaderEvidence):
+            raise ValueError("file_header must be file-header evidence, an evidence object, or null")
 
     def to_dict(self) -> dict:
-        # Events without block evidence serialize exactly as before Step 1.
-        data = {item.name: deepcopy(getattr(self, item.name)) for item in fields(self) if item.name != "block_entropy"}
+        # Events without supplementary evidence serialize exactly as before
+        # Step 1; each evidence field is appended only when present.
+        data = {item.name: deepcopy(getattr(self, item.name)) for item in fields(self)
+                if item.name not in {"block_entropy", "file_header"}}
         if self.block_entropy is not None:
             data["block_entropy"] = self.block_entropy.to_dict()
+        if self.file_header is not None:
+            data["file_header"] = self.file_header.to_dict()
         return data
 
 

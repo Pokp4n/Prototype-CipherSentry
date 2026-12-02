@@ -353,6 +353,7 @@ def test_collection_can_be_switched_off_and_blocks_never_change_deduplication(tm
     path.write_bytes(_text_like(5_000))
     monitor = FolderMonitor(root, lambda event: None)
     monitor.COLLECT_BLOCK_ENTROPY = False
+    monitor.COLLECT_FILE_HEADER = False   # this test checks serialization with no supplementary evidence
     monitor._build_baseline()
     path.write_bytes(_random_bytes(5_000))
     event = _deliver(monitor, "modified", path)

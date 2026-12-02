@@ -199,7 +199,8 @@ def test_default_alert_only_reports_high_risk_without_containment(live_controlle
     assert errors == []
 
 
-@pytest.mark.parametrize("fault", ["event_pid", "creation_time", "duplicate_ready", "premature_complete"])
+@pytest.mark.parametrize("fault", ["event_pid", "creation_time", "duplicate_ready", "premature_complete",
+                                   "file_header", "event_not_object"])
 def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
         live_controller, qt_application, monkeypatch, fault):
     controller, errors = live_controller
@@ -220,6 +221,17 @@ def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
         message["create_time"] -= 1
     elif fault == "duplicate_ready":
         message["type"] = "ready"
+    elif fault == "file_header":
+        # Folder-monitor header evidence cannot come from the worker, even when valid.
+        assert message["event"]["file_header"] is None
+        message["event"]["file_header"] = {
+            "format": "file-header-v1", "collector": "folder-monitor",
+            "before": None, "before_missing": "not_in_baseline",
+            "after": {"signature": "none-recognised", "bytes_examined": 8, "file_size": 8,
+                      "coverage": "size-matched-short-sample"},
+            "after_missing": None, "comparison": "not-comparable-missing"}
+    elif fault == "event_not_object":
+        message["event"] = ["not", "an", "object"]
     else:
         message.update(type="complete", completed=60, root=controller.lab["root"],
                        scenario="benign", elapsed=1)

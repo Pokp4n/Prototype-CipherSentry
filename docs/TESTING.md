@@ -24,6 +24,8 @@ The Qt integration tests use an offscreen platform. A pass there does not replac
 
 The suite covers configuration validation, missing evidence, sliding windows, single-directory detection, distinct-file versus repeated-write features, response safety, SQLite migration/exports, real filesystem observations, controlled worker actions, and desktop integration. See [VALIDATION.md](VALIDATION.md) for completed-run evidence.
 
+`tests/test_file_header.py` covers the file-header signature evidence ([FILE_HEADER_EVIDENCE.md](FILE_HEADER_EVIDENCE.md)), which is on by default since M3B Step 1b-E. One test checks that an ordinary monitor collects it by default; the other monitor tests set it explicitly through test subclasses, so disabled mode keeps its own coverage. They check the signature boundaries and precedence, coverage and missing-data states, strict validation, deterministic synthetic notification sequences (including safe-save without invented notifications), unchanged duplicate suppression and block deferral, an instrumented count showing identical file opens, reads and metadata queries with collection on and off, persistence and export, and identical scores, responses and engine snapshots for the 1,278 M3 pilot events with and without the evidence under `m3-v1` and `m3b-v2`. One live-watchdog test is observational only, because notification ordering and coalescing are not guaranteed. `tests/test_controller.py` checks that the lab worker cannot supply header evidence. These tests do not measure performance.
+
 ## 2. Check alert-only behaviour first
 
 Start with a new data directory so the policy is known:

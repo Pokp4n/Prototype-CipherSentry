@@ -20,20 +20,26 @@ from watchdog.observers import Observer
 
 from .block_entropy import BlockSample, block_evidence, measure_sample
 from .engine import FileEvent, shannon_entropy
+from .file_header import classify, header_evidence, header_side
 from .telemetry import WATCHDOG_CAPABILITIES
 
 
 class _Sample(NamedTuple):
-    """One read of a file. ``blocks`` is evidence only and is not scored.
+    """One read of a file. ``blocks`` and ``header`` are evidence only and are not scored.
 
     ``blocks_missing`` says why ``blocks`` is None for a sample that was read:
     "not_measured" (collection switched off) or "deferred_under_load".
+    ``header`` is the file-header label of the first 1,024 sampled bytes and
+    ``header_examined`` how many bytes it examined; both are None when header
+    collection was off. No sampled bytes are kept.
     """
     entropy: float
     size: int
     mtime_ns: int
     blocks: BlockSample | None = None
     blocks_missing: str | None = None
+    header: str | None = None
+    header_examined: int | None = None
 
 
 def _same_state(before: _Sample | None, after: _Sample | None) -> bool:
@@ -79,6 +85,12 @@ class FolderMonitor:
     # behind" while leaving most of the window. Collection resumes automatically
     # as soon as queued notifications are younger again.
     BLOCK_DEFER_AGE_SECONDS = 2.0
+    # Record the file-header signature label of the same sample (M3B Step 1b,
+    # evidence only; never scored). On by default since Step 1b-E, after its
+    # performance and coverage validation (Step 1b-D and follow-up). It reuses the
+    # bytes already read and is independent of block deferral: whenever a sample
+    # exists, its header label is recorded.
+    COLLECT_FILE_HEADER = True
     capabilities = WATCHDOG_CAPABILITIES
 
     def __init__(
@@ -173,17 +185,21 @@ class FolderMonitor:
             if not stat.S_ISREG(metadata.st_mode):
                 return None
             data = os.read(descriptor, self.MAX_SAMPLE_BYTES)
+            # Header label from the bytes already read (no further I/O), taken
+            # whether or not block measurement is deferred below.
+            header, examined = classify(data, metadata.st_size) if self.COLLECT_FILE_HEADER else (None, None)
             if not self.COLLECT_BLOCK_ENTROPY:
-                return _Sample(shannon_entropy(data), metadata.st_size, metadata.st_mtime_ns, None, "not_measured")
+                return _Sample(shannon_entropy(data), metadata.st_size, metadata.st_mtime_ns, None, "not_measured",
+                               header, examined)
             if defer_blocks:
                 # Same 64 KiB sample and original whole-sample calculation; only
                 # the extra block measurement is skipped, and that is recorded.
                 return _Sample(shannon_entropy(data), metadata.st_size, metadata.st_mtime_ns, None,
-                               "deferred_under_load")
+                               "deferred_under_load", header, examined)
             # One pass over the bytes already read (the file is not reread). The
             # whole-sample value is bit-identical to shannon_entropy(data).
             whole, blocks = measure_sample(data, metadata.st_size)
-            return _Sample(whole, metadata.st_size, metadata.st_mtime_ns, blocks)
+            return _Sample(whole, metadata.st_size, metadata.st_mtime_ns, blocks, None, header, examined)
         except (FileNotFoundError, IsADirectoryError):
             return None
         except OSError as error:
@@ -203,6 +219,22 @@ class FolderMonitor:
             operation,
             before_unmeasured=before.blocks_missing if before is not None and before.blocks is None else None,
             after_unmeasured=after.blocks_missing if after is not None and after.blocks is None else None,
+        )
+
+    def _header_evidence(self, before: _Sample | None, after: _Sample | None, operation: str):
+        """File-header evidence for one event, or None when collection is switched off.
+
+        "Before" is the stored sample of the source path and "after" the current
+        sample of the event path; they are not proven to be the same physical file.
+        """
+        if not self.COLLECT_FILE_HEADER:
+            return None
+        return header_evidence(
+            header_side(before.header, before.header_examined, before.size) if before is not None else None,
+            header_side(after.header, after.header_examined, after.size) if after is not None else None,
+            operation,
+            before_sampled=before is not None,
+            after_sampled=after is not None,
         )
 
     def _remember(self, path: str, sample: _Sample | None) -> None:
@@ -341,6 +373,7 @@ class FolderMonitor:
             evidence = self._block_evidence(before, after, operation)
             if evidence is not None and "deferred_under_load" in (evidence.before_missing, evidence.after_missing):
                 self._block_deferred += 1
+            header = self._header_evidence(before, after, operation)
             event = FileEvent(
                 timestamp=observed_at,
                 path=str(path),
@@ -354,6 +387,7 @@ class FolderMonitor:
                 observed_at=observed_at,
                 process_context=None,
                 block_entropy=evidence,
+                file_header=header,
             )
             lag = max(0.0, time.time() - observed_at)
             self._last_lag = lag

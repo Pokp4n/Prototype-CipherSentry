@@ -168,9 +168,10 @@ def run_attribution_probe(output: Path, files: int = 12, workspace: Path | None 
 
     def observed(event) -> None:
         item = event.to_dict()
-        # Block-entropy evidence (M3B Step 1) is not part of the attribution
-        # report; leaving it out keeps the report format unchanged.
+        # Block-entropy and file-header evidence (M3B Step 1) are not part of
+        # the attribution report; leaving them out keeps the report format unchanged.
         item.pop("block_entropy", None)
+        item.pop("file_header", None)
         item["received_monotonic"] = time.monotonic()
         with lock:
             observations.append(item)

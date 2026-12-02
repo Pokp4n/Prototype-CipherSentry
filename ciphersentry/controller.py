@@ -27,6 +27,21 @@ from .storage import EventStore
 from .telemetry import WATCHDOG_CAPABILITIES
 
 
+def _worker_event_fields(value) -> dict:
+    """Check a lab worker's event object before it becomes a FileEvent.
+
+    Worker events are reported by the cooperative lab child, not observed by the
+    folder monitor, so they may not carry folder-monitor file-header evidence.
+    A missing or null ``file_header`` is a normal worker message. Raising
+    ValueError routes a violation through the invalid-worker-response path.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("Worker event must be an object")
+    if value.get("file_header") is not None:
+        raise ValueError("Worker events cannot carry folder-monitor file-header evidence")
+    return value
+
+
 class Controller(QObject):
     changed = Signal()
     event_received = Signal(object, object)
@@ -526,7 +541,7 @@ class Controller(QObject):
         if type(payload.get("total")) is not int or payload["total"] != self.lab["total"]:
             raise ValueError("Unexpected worker fixture count")
         if kind == "event":
-            event = FileEvent(**payload["event"])
+            event = FileEvent(**_worker_event_fields(payload["event"]))
             if type(event.pid) is not int or event.pid != identity["pid"] or event.source != "lab":
                 raise ValueError("Unexpected worker event identity")
             if not Path(event.path).resolve().is_relative_to(Path(self.lab["root"])):
