@@ -15,7 +15,7 @@ import threading
 import time
 import tracemalloc
 from dataclasses import asdict, replace
-from pathlib import Path
+from pathlib import Path, PurePath
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -463,13 +463,29 @@ def test_default_capacity_bounds_memory_and_expired_removals_are_not_evictions()
 
 # --- no extra file I/O -----------------------------------------------------------
 
-def _instrumented(run):
+def _instrumented(run, root):
+    """Record every open, read, fstat, lstat and stat call made while ``run`` executes.
+
+    Path arguments are labelled lexically (no filesystem query): a path at or under ``root`` becomes
+    ``<root>/<relative path>``, so the two arms' separate roots compare equal; any other path keeps
+    its basename. POSIX ``realpath`` lstats every path component, including the root directory itself,
+    while Windows resolves with one handle query, so the root's own name must not enter the trace.
+    """
     calls = []
     real = {name: getattr(os, name) for name in ("open", "read", "fstat", "lstat", "stat")}
+    root = PurePath(root)
+
+    def label(value):
+        path = PurePath(os.fspath(value))
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            return path.name
+        return "<root>" if not relative.parts else "<root>/" + relative.as_posix()
 
     def wrap(name):
         def call(*args, **kwargs):
-            calls.append((name, Path(args[0]).name) if name in {"open", "stat", "lstat"} and not isinstance(args[0], int)
+            calls.append((name, label(args[0])) if name in {"open", "stat", "lstat"} and not isinstance(args[0], int)
                          else (name,))
             return real[name](*args, **kwargs)
         return call
@@ -498,7 +514,7 @@ def test_correlation_adds_no_file_opens_reads_or_metadata_queries(tmp_path):
         items = [("moved", root / "~t.tmp", t, root / "d0.docx"), ("moved", root / "d1.docx", t + 0.1, root / "r1.docx"),
                  ("deleted", root / "d2.docx", t + 0.2)]
         out = []
-        traces[name] = _instrumented(lambda: out.extend(_run(monitor, items, 3)))
+        traces[name] = _instrumented(lambda: out.extend(_run(monitor, items, 3)), root)
         assert len(out) == 3 and all((e.operation_correlation is not None) == collect for e in out)
     assert traces["on"] == traces["off"]
 
