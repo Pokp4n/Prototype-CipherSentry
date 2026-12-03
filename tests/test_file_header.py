@@ -424,7 +424,7 @@ def test_collection_is_on_by_default_for_an_ordinary_monitor(tmp_path):
     event = _deliver(monitor, "modified", path)
     assert (event.file_header.before.signature, event.file_header.after.signature) == (fh.ZIP, fh.OLE)
     assert event.file_header.comparison == fh.DIFFERENT
-    assert list(event.to_dict()) == LEGACY_EVENT_KEYS + ["block_entropy", "file_header"]
+    assert list(event.to_dict()) == LEGACY_EVENT_KEYS + ["block_entropy", "file_header", "operation_correlation"]
 
 
 def test_disabled_collection_adds_no_field(tmp_path):
@@ -433,6 +433,7 @@ def test_disabled_collection_adds_no_field(tmp_path):
     path = root / "a.docx"
     path.write_bytes(_zip_like())
     monitor = _NoHeaderMonitor(root, lambda event: None)
+    monitor.COLLECT_OPERATION_CORRELATION = False   # serialization with block evidence only (M3B Step 2 field off)
     monitor._build_baseline()
     assert monitor._baseline[str(path)].header is None
     path.write_bytes(_ole_like())

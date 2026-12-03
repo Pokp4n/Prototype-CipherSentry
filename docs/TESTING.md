@@ -26,6 +26,23 @@ The suite covers configuration validation, missing evidence, sliding windows, si
 
 `tests/test_file_header.py` covers the file-header signature evidence ([FILE_HEADER_EVIDENCE.md](FILE_HEADER_EVIDENCE.md)), which is on by default since M3B Step 1b-E. One test checks that an ordinary monitor collects it by default; the other monitor tests set it explicitly through test subclasses, so disabled mode keeps its own coverage. They check the signature boundaries and precedence, coverage and missing-data states, strict validation, deterministic synthetic notification sequences (including safe-save without invented notifications), unchanged duplicate suppression and block deferral, an instrumented count showing identical file opens, reads and metadata queries with collection on and off, persistence and export, and identical scores, responses and engine snapshots for the 1,278 M3 pilot events with and without the evidence under `m3-v1` and `m3b-v2`. One live-watchdog test is observational only, because notification ordering and coalescing are not guaranteed. `tests/test_controller.py` checks that the lab worker cannot supply header evidence. These tests do not measure performance.
 
+`tests/test_operation_correlation.py` covers the operation-correlation evidence ([OPERATION_CORRELATION_EVIDENCE.md](OPERATION_CORRELATION_EVIDENCE.md)). Deterministic notification sequences with explicit notification times check:
+- same-path history;
+- move source preservation, with the event path and `entropy_before` unchanged;
+- create, modify and move of a temporary file;
+- temporary-file save with a delete of the original;
+- moves onto previously observed paths;
+- unrelated operations close together staying unrelated;
+- missing and ambiguous histories;
+- unchanged duplicate suppression and emitted events (correlation on versus off);
+- expiry and the configured window;
+- reset on start, and the Controller passing its window;
+- out-of-scope paths;
+- late and out-of-order notifications;
+- the capacity bound under a burst.
+
+Other tests check strict loading of malformed evidence, SQLite, JSON and CSV persistence, ablation replay, older records without the field, the lab worker boundary (also in `tests/test_controller.py`), identical file I/O with correlation on and off, and identical scores, responses and engine snapshots for the 1,278 M3 pilot events under `m3-v1` and `m3b-v2`. One live-watchdog test is observational only.
+
 ## 2. Check alert-only behaviour first
 
 Start with a new data directory so the policy is known:

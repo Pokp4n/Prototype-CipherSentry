@@ -17,6 +17,7 @@ from typing import Mapping
 
 from .block_entropy import BlockEvidence
 from .file_header import HeaderEvidence
+from .operation_correlation import OperationCorrelation
 
 INDICATORS = ("frequency", "entropy", "operations", "spread", "context")
 DEFAULT_WEIGHTS = {"frequency": 30, "entropy": 35, "operations": 25, "spread": 10, "context": 0}
@@ -142,6 +143,10 @@ class FileEvent:
     # Optional file-header signature evidence (M3B Step 1b, file-header-v1).
     # Recorded and exported, never read by the scoring code; validated strictly.
     file_header: HeaderEvidence | None = None
+    # Optional operation-correlation evidence (M3B Step 2, operation-correlation-v1):
+    # the observed move source and bounded same-path history. Recorded and
+    # exported, never read by the scoring code; validated strictly.
+    operation_correlation: OperationCorrelation | None = None
 
     def __post_init__(self):
         if isinstance(self.block_entropy, dict):
@@ -152,16 +157,25 @@ class FileEvent:
             object.__setattr__(self, "file_header", HeaderEvidence.from_dict(self.file_header))
         elif self.file_header is not None and not isinstance(self.file_header, HeaderEvidence):
             raise ValueError("file_header must be file-header evidence, an evidence object, or null")
+        if isinstance(self.operation_correlation, dict):
+            object.__setattr__(self, "operation_correlation", OperationCorrelation.from_dict(self.operation_correlation))
+        elif self.operation_correlation is not None and not isinstance(self.operation_correlation, OperationCorrelation):
+            raise ValueError("operation_correlation must be operation-correlation evidence, an evidence object, or null")
+        if self.operation_correlation is not None and (
+                (self.operation == "moved") != (self.operation_correlation.move_source is not None)):
+            raise ValueError("operation_correlation names a move source exactly for move events")
 
     def to_dict(self) -> dict:
         # Events without supplementary evidence serialize exactly as before
         # Step 1; each evidence field is appended only when present.
         data = {item.name: deepcopy(getattr(self, item.name)) for item in fields(self)
-                if item.name not in {"block_entropy", "file_header"}}
+                if item.name not in {"block_entropy", "file_header", "operation_correlation"}}
         if self.block_entropy is not None:
             data["block_entropy"] = self.block_entropy.to_dict()
         if self.file_header is not None:
             data["file_header"] = self.file_header.to_dict()
+        if self.operation_correlation is not None:
+            data["operation_correlation"] = self.operation_correlation.to_dict()
         return data
 
 

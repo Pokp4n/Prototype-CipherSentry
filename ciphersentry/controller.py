@@ -31,14 +31,17 @@ def _worker_event_fields(value) -> dict:
     """Check a lab worker's event object before it becomes a FileEvent.
 
     Worker events are reported by the cooperative lab child, not observed by the
-    folder monitor, so they may not carry folder-monitor file-header evidence.
-    A missing or null ``file_header`` is a normal worker message. Raising
-    ValueError routes a violation through the invalid-worker-response path.
+    folder monitor, so they may not carry folder-monitor file-header or
+    operation-correlation evidence. A missing or null field is a normal worker
+    message (dataclass serialization adds it as null). Raising ValueError routes
+    a violation through the invalid-worker-response path.
     """
     if not isinstance(value, dict):
         raise ValueError("Worker event must be an object")
     if value.get("file_header") is not None:
         raise ValueError("Worker events cannot carry folder-monitor file-header evidence")
+    if value.get("operation_correlation") is not None:
+        raise ValueError("Worker events cannot carry folder-monitor operation-correlation evidence")
     return value
 
 
@@ -195,6 +198,8 @@ class Controller(QObject):
                 "max_lag_seconds": getattr(monitor, "max_lag_seconds", 0.0) if monitor else 0.0,
                 # Observations whose block-entropy evidence was deferred under load (evidence only).
                 "block_entropy_deferred": getattr(monitor, "block_deferred_count", 0) if monitor else 0,
+                # In-window operation-correlation records removed by its capacity limit (evidence only).
+                "correlation_evicted": getattr(monitor, "correlation_evicted_count", 0) if monitor else 0,
                 "late_observations": self.late_observations,
                 "stale_events_ignored": self.stale_events_ignored}
 
@@ -240,6 +245,9 @@ class Controller(QObject):
 
         # Construct on the GUI thread so close() can cancel even during baseline.
         monitor = self.monitor_factory(self.folder, deliver, self._monitor_error.emit)
+        if hasattr(monitor, "correlation_window_seconds"):
+            # Operation-correlation evidence uses the engine's evidence window as its horizon.
+            monitor.correlation_window_seconds = self.engine.window_seconds
         self._pending_monitor = monitor
 
         def prepare() -> None:

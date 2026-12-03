@@ -21,6 +21,7 @@ from watchdog.observers import Observer
 from .block_entropy import BlockSample, block_evidence, measure_sample
 from .engine import FileEvent, shannon_entropy
 from .file_header import classify, header_evidence, header_side
+from .operation_correlation import CorrelationTracker
 from .telemetry import WATCHDOG_CAPABILITIES
 
 
@@ -91,6 +92,18 @@ class FolderMonitor:
     # bytes already read and is independent of block deferral: whenever a sample
     # exists, its header label is recorded.
     COLLECT_FILE_HEADER = True
+    # Record operation-correlation evidence (M3B Step 2, evidence only; never
+    # scored): the move source reported by the notification, the monitor's cached
+    # sample of a move destination, and bounded same-path history. Path strings
+    # only: no file I/O. History is chained while consecutive observations are
+    # within the correlation window (by default the 10 s evidence window; the
+    # Controller sets its engine's window). At most MAX_CORRELATION_PATHS paths are
+    # kept: twice the notification queue bound, so a full queue of distinct paths
+    # drained within one window is not evicted; removals of in-window records are
+    # counted. Reset with the rest of the session state in start().
+    COLLECT_OPERATION_CORRELATION = True
+    CORRELATION_WINDOW_SECONDS = 10.0
+    MAX_CORRELATION_PATHS = 4096
     capabilities = WATCHDOG_CAPABILITIES
 
     def __init__(
@@ -115,6 +128,8 @@ class FolderMonitor:
         self._baseline_warning_sent = False
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
+        self.correlation_window_seconds = self.CORRELATION_WINDOW_SECONDS
+        self._correlation = CorrelationTracker(self.correlation_window_seconds, self.MAX_CORRELATION_PATHS)
 
     @property
     def running(self) -> bool:
@@ -133,6 +148,16 @@ class FolderMonitor:
     def block_deferred_count(self) -> int:
         """Emitted observations whose block evidence was deferred under load (either side)."""
         return self._block_deferred
+
+    @property
+    def correlation_tracked_paths(self) -> int:
+        """Paths currently held in the operation-correlation history (bounded)."""
+        return len(self._correlation)
+
+    @property
+    def correlation_evicted_count(self) -> int:
+        """In-window correlation records removed by the capacity limit (history incomplete)."""
+        return self._correlation.evicted
 
     @property
     def pending_count(self) -> int:
@@ -282,6 +307,7 @@ class FolderMonitor:
         self._baseline_warning_sent = False
         self._dropped = 0
         self._block_deferred = 0
+        self._correlation = CorrelationTracker(self.correlation_window_seconds, self.MAX_CORRELATION_PATHS)
         while not self._pending.empty():
             try:
                 self._pending.get_nowait()
@@ -355,6 +381,9 @@ class FolderMonitor:
             key = (str(path), operation)
             with self._lock:
                 before = self._baseline.get(str(old_path))
+                # Cached sample of a move destination, read before it is replaced
+                # below; reported separately, never as the event's before side.
+                replaced = self._baseline.get(str(path)) if operation == "moved" else None
             # Overload criterion (see BLOCK_DEFER_AGE_SECONDS): the age of this
             # notification. Only the extra block measurement is deferred.
             defer_blocks = self.COLLECT_BLOCK_ENTROPY and now - observed_at > self.BLOCK_DEFER_AGE_SECONDS
@@ -363,6 +392,12 @@ class FolderMonitor:
                 continue
             if operation == "created" and _same_state(before, after) and key in recent:
                 continue
+            correlation = None
+            if self.COLLECT_OPERATION_CORRELATION:
+                correlation = self._correlation.observe(
+                    operation, str(path), observed_at,
+                    move_source=str(old_path) if operation == "moved" else None,
+                    destination_cached=(replaced.entropy, replaced.size) if replaced is not None else None)
             if operation in {"deleted", "moved"}:
                 with self._lock:
                     self._baseline.pop(str(old_path), None)
@@ -388,6 +423,7 @@ class FolderMonitor:
                 process_context=None,
                 block_entropy=evidence,
                 file_header=header,
+                operation_correlation=correlation,
             )
             lag = max(0.0, time.time() - observed_at)
             self._last_lag = lag

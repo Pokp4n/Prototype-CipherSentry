@@ -11,6 +11,8 @@ Rule versioning lets experimental rules be added, switched on and off, and compa
 
 **Step 1:** the folder monitor also records [block-level entropy evidence](BLOCK_ENTROPY_EVIDENCE.md). It is evidence only. No rule version reads it, so scores under both versions are unchanged.
 
+**Steps 1b and 2:** the folder monitor also records [file-header signature evidence](FILE_HEADER_EVIDENCE.md) and [operation-correlation evidence](OPERATION_CORRELATION_EVIDENCE.md). Both are evidence only. No rule version reads them, and the replay tests show identical scores with and without them.
+
 ## Versions
 
 | Version | Status | Meaning |

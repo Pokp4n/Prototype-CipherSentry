@@ -200,7 +200,7 @@ def test_default_alert_only_reports_high_risk_without_containment(live_controlle
 
 
 @pytest.mark.parametrize("fault", ["event_pid", "creation_time", "duplicate_ready", "premature_complete",
-                                   "file_header", "event_not_object"])
+                                   "file_header", "operation_correlation", "event_not_object"])
 def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
         live_controller, qt_application, monkeypatch, fault):
     controller, errors = live_controller
@@ -230,6 +230,13 @@ def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
             "after": {"signature": "none-recognised", "bytes_examined": 8, "file_size": 8,
                       "coverage": "size-matched-short-sample"},
             "after_missing": None, "comparison": "not-comparable-missing"}
+    elif fault == "operation_correlation":
+        # Folder-monitor correlation evidence cannot come from the worker, even when valid.
+        assert message["event"]["operation_correlation"] is None
+        message["event"]["operation_correlation"] = {
+            "format": "operation-correlation-v1", "collector": "folder-monitor", "window_seconds": 10.0,
+            "move_source": None, "history": None, "history_missing": "not-observed", "destination": None,
+            "relationship": "no-recent-observation-of-path"}
     elif fault == "event_not_object":
         message["event"] = ["not", "an", "object"]
     else:

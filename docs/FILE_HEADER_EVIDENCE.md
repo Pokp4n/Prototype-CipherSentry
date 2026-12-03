@@ -89,7 +89,7 @@ An incomplete current sample:
 
 The existing distinction is kept: a file that vanished before sampling is silent, while any other read error is still reported as a monitor warning. A missing side is unknown evidence, never evidence of suspicious or benign activity.
 
-**Replacement (safe-save) operations.** Many applications write a temporary file and then rename it over the target. The monitor records only the notifications it actually receives. It does not assume Windows sends a separate delete event for the replaced target, and it never invents one. The rename's "before" side is the temporary path's stored sample, or `not_in_baseline` if the temporary file was never sampled; the target's earlier sample is not presented as the rename's "before". Linking the old and new names is deferred to M3B Step 2.
+**Replacement (safe-save) operations.** Many applications write a temporary file and then rename it over the target. The monitor records only the notifications it actually receives. It does not assume Windows sends a separate delete event for the replaced target, and it never invents one. The rename's "before" side is the temporary path's stored sample, or `not_in_baseline` if the temporary file was never sampled; the target's earlier sample is not presented as the rename's "before". Since M3B Step 2 the move source and the target's earlier cached state are recorded separately as [operation-correlation evidence](OPERATION_CORRELATION_EVIDENCE.md).
 
 ## Strict loading
 
