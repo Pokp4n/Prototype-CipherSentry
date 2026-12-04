@@ -5,6 +5,10 @@
 - **Off by default:** the application default stays the frozen `m3-v1` policy (policy A). Neither rule is enabled unless a policy names it.
 - **Alert-only:** an assessment made with any experimental rule is never eligible for containment. The response policy refuses it in every mode, including simulation.
 - **Detection value not established:** the comparison below uses a small set of development workloads. It is not an independent evaluation, and it does not show that either rule improves detection.
+- **Step 3C validation (4 December 2026):** see [DETECTION_VALIDATION_STEP3C.md](DETECTION_VALIDATION_STEP3C.md).
+  - **Chi-square transition rule:** on previously unseen NapierOne XLSX content it qualified 21 of 22 ransomware pairs and 0 of 50 legitimate password pairs, against 0 of 22 for the frozen Shannon rise rule (absolute Shannon > 7.95 qualified 22 of 22 on this cohort). It changed no outcome in 32 fresh workload repetitions, so it did not improve workload-level detection over policy A.
+  - **Related-path rule:** it changed nothing, and its scoring is not recommended.
+  - **Recommended FYP 1 freeze candidate:** policy D (`entropy-chi-square-transition-v1` only, m3-v1 weights, `77cb2e13…`). This is a recommendation only; the default stays `m3-v1` until the owner approves a change.
 
 **Code:**
 - `ciphersentry/engine.py`: `EXPERIMENTAL_RULES`, `_chi_square_transitions`, `_related_paths`, and the rule blocks in `_assess`;
@@ -252,3 +256,9 @@ Policy B roughly doubles scoring cost. Peak traced memory for a 1,000-event sequ
    - synchronisation and backup tools.
 3. Decide, from held-out results only, whether either rule or policy C is kept. C's ability to reach High without entropy evidence must be weighed explicitly.
 4. Freeze the chosen policy before the final study. Until then, `m3-v1` remains the default.
+
+*Step 3C status:*
+- **Item 2:** done in a bounded form. There were 32 fresh repetitions of the existing families at a new repeat index, plus unseen NapierOne XLSX content. Safe-save editors, synchronisation tools and real applications were not covered.
+- **Item 3:** decided by a predeclared procedure. Chi-square is kept for scoring; the related-path rule and policy C are not.
+  - The results used for this decision are selection evidence, not independent confirmation.
+- **Item 4:** policy D is the freeze candidate, awaiting owner approval. See [DETECTION_VALIDATION_STEP3C.md](DETECTION_VALIDATION_STEP3C.md).
