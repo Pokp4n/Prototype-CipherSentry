@@ -137,6 +137,17 @@ def measure_sample(data: bytes, file_size: int) -> tuple[float, BlockSample]:
     bytes were read than the file size reported just before the read (for
     example, the file was truncated while being sampled).
     """
+    whole, sample, _ = measure_sample_with_counts(data, file_size)
+    return whole, sample
+
+
+def measure_sample_with_counts(data: bytes, file_size: int) -> tuple[float, BlockSample, list[int]]:
+    """``measure_sample`` plus the 256 whole-sample byte counts it already computes.
+
+    The counts let other evidence (chi-square, M3B Step 3A) reuse this pass
+    instead of counting the bytes again. The entropy and block results are
+    exactly those of ``measure_sample``.
+    """
     if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_SAMPLE_BYTES:
         raise ValueError("data must be bytes of at most 64 KiB")
     if type(file_size) is not int or file_size < 0:
@@ -156,7 +167,7 @@ def measure_sample(data: bytes, file_size: int) -> tuple[float, BlockSample]:
     order = dict.fromkeys(chain.from_iterable(block_counts))
     sample = BlockSample(file_size, len(data), len(data) < min(file_size, MAX_SAMPLE_BYTES),
                          struct.pack(f"<{len(entropy)}H", *entropy), struct.pack(f"<{len(digests)}I", *digests))
-    return _entropy((totals[value] for value in order), len(data)), sample
+    return _entropy((totals[value] for value in order), len(data)), sample, totals
 
 
 def measure_blocks(data: bytes, file_size: int) -> BlockSample:

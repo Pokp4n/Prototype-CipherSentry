@@ -108,7 +108,7 @@ A replacement relationship does not prove encryption, and a rename or extension 
   `FileEvent` also refuses evidence whose `move_source` does not match whether the event is a move. A valid `collector` is a provenance claim in the data, not proof.
 - **Lab worker boundary:** worker events are reported by the cooperative lab child, not observed by the folder monitor. The Controller rejects any worker event with non-null `operation_correlation` through the invalid-worker-response path (the run fails closed and its evidence is kept). A null field is accepted, because dataclass serialization in the worker adds it.
 - **Imported evidence** (ablation replay) is validated strictly but is still a claim. It is carried through replay and never scored.
-- **Outstanding dependency (unchanged):** a lab worker event carrying *valid* `block_entropy` evidence is still accepted. This gap is not widened by Step 2, but it must be closed before any supplementary evidence contributes to scoring in M3B Step 3.
+- **Outstanding dependency (unchanged):** a lab worker event carrying *valid* `block_entropy` evidence is still accepted. This gap is not widened by Step 2, but it must be closed before any supplementary evidence contributes to scoring in M3B Step 3. *Closed in M3B Step 3A (worker `block_entropy` and `chi_square` evidence is now rejected).*
 - **Privacy:** the evidence adds a second path (the move source) and sometimes a third (`arrived_by_move_from`) to stored events and exports. These are paths inside the monitored folder, like the existing `path` column.
 
 ## Compatibility
@@ -165,7 +165,7 @@ Evidence: `Research-Evidence\M3B-Step2-20261204`.
 
 ## Remaining dependencies for M3B Step 3
 
-- Close the worker-supplied `block_entropy` provenance gap before any supplementary evidence is scored.
+- Close the worker-supplied `block_entropy` provenance gap before any supplementary evidence is scored. *Done in M3B Step 3A.*
 - **Outstanding (pre-existing) — Windows `WinError 32`:** while the monitor holds a file open for its entropy sample, another process's delete of that file can fail (sharing violation). Observed once in the Step 2 check. Opening the sample with delete sharing, or otherwise shortening or avoiding the conflict, needs its own reviewed change and tests. It is not part of this evidence-only step.
 - Any rule that uses this evidence must be registered under `m3b-v2`, be off by default, and be evaluated on held-out workloads that include the legitimate counterexamples above.
 - Consider whether the cached destination's file-header label should be kept beside its entropy and size. It is not recorded in this step.

@@ -13,6 +13,8 @@ Rule versioning lets experimental rules be added, switched on and off, and compa
 
 **Steps 1b and 2:** the folder monitor also records [file-header signature evidence](FILE_HEADER_EVIDENCE.md) and [operation-correlation evidence](OPERATION_CORRELATION_EVIDENCE.md). Both are evidence only. No rule version reads them, and the replay tests show identical scores with and without them.
 
+**Step 3A:** the folder monitor can also record [chi-square content evidence](CHI_SQUARE_EVIDENCE.md) (off by default). It is evidence only. No rule version reads it, and the replay tests show identical scores with and without it under both versions. No experimental rule is registered yet; any chi-square rule belongs to Step 3B.
+
 ## Versions
 
 | Version | Status | Meaning |

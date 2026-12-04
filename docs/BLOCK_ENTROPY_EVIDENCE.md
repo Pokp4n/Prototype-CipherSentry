@@ -225,6 +225,8 @@ Both would change how many observations are emitted under load, so they need the
 - No SQLite schema change is needed. The evidence is stored in the existing `event_json` column, and exports gain the key only for events that carry it.
 - Evidence from exports or IPC is validated strictly when loaded: the exact field set, possible entropy values for each block length, statuses consistent with the measurements, and a summary that matches the blocks. Missing reasons must be one of the documented values, including `deferred_under_load`. Invalid evidence is refused, not repaired. Ablation replay reports the offending event number.
 - The committed M3 pilot data is unchanged and has no block evidence.
+- **Lab worker boundary (since M3B Step 3A):** block evidence is produced only by the folder monitor from bytes it sampled itself. The Controller rejects a lab worker event whose `block_entropy` is not null, even when it is well formed, through the invalid-worker-response path (the run fails closed and its evidence is kept). Null or absent fields are accepted.
+- `measure_sample_with_counts` returns the same results as `measure_sample` plus the 256 byte counts of that pass, which chi-square evidence reuses ([CHI_SQUARE_EVIDENCE.md](CHI_SQUARE_EVIDENCE.md)).
 
 ## How Step 3 may use this evidence (proposed, not implemented)
 

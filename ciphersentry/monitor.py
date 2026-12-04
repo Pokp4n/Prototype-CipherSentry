@@ -18,7 +18,8 @@ from typing import Callable, NamedTuple
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from .block_entropy import BlockSample, block_evidence, measure_sample
+from .block_entropy import BlockSample, block_evidence, measure_sample_with_counts
+from .chi_square import ChiSquareSide, byte_counts, chi_square_evidence, measure_counts
 from .engine import FileEvent, shannon_entropy
 from .file_header import classify, header_evidence, header_side
 from .operation_correlation import CorrelationTracker
@@ -32,7 +33,9 @@ class _Sample(NamedTuple):
     "not_measured" (collection switched off) or "deferred_under_load".
     ``header`` is the file-header label of the first 1,024 sampled bytes and
     ``header_examined`` how many bytes it examined; both are None when header
-    collection was off. No sampled bytes are kept.
+    collection was off. ``chi`` is the chi-square observation of the sample;
+    ``chi_missing`` says why it is None ("not_collected" or
+    "deferred_under_load"). No sampled bytes or byte counts are kept.
     """
     entropy: float
     size: int
@@ -41,6 +44,8 @@ class _Sample(NamedTuple):
     blocks_missing: str | None = None
     header: str | None = None
     header_examined: int | None = None
+    chi: ChiSquareSide | None = None
+    chi_missing: str | None = None
 
 
 def _same_state(before: _Sample | None, after: _Sample | None) -> bool:
@@ -104,6 +109,14 @@ class FolderMonitor:
     COLLECT_OPERATION_CORRELATION = True
     CORRELATION_WINDOW_SECONDS = 10.0
     MAX_CORRELATION_PATHS = 4096
+    # Record Pearson chi-square evidence for the same sample (M3B Step 3A,
+    # chi-square-v1, evidence only; never scored). Off by default until its
+    # implementation and performance evidence are reviewed. It reuses the bytes
+    # already read (and the block pass's byte counts when blocks are measured);
+    # a stored sample keeps only the statistic and p-values. Under the same
+    # overload criterion as block evidence (BLOCK_DEFER_AGE_SECONDS) it is
+    # skipped and recorded as "deferred_under_load".
+    COLLECT_CHI_SQUARE = False
     capabilities = WATCHDOG_CAPABILITIES
 
     def __init__(
@@ -123,6 +136,7 @@ class FolderMonitor:
         self._running = False
         self._dropped = 0
         self._block_deferred = 0
+        self._chi_deferred = 0
         self._last_lag = 0.0
         self._max_lag = 0.0
         self._baseline_warning_sent = False
@@ -148,6 +162,11 @@ class FolderMonitor:
     def block_deferred_count(self) -> int:
         """Emitted observations whose block evidence was deferred under load (either side)."""
         return self._block_deferred
+
+    @property
+    def chi_square_deferred_count(self) -> int:
+        """Emitted observations whose chi-square evidence was deferred under load (either side)."""
+        return self._chi_deferred
 
     @property
     def correlation_tracked_paths(self) -> int:
@@ -195,7 +214,15 @@ class FolderMonitor:
             current = current.parent
         return candidate
 
-    def _sample(self, path: Path, *, defer_blocks: bool = False) -> _Sample | None:
+    def _chi_side(self, data: bytes, counts: list[int] | None, file_size: int, defer: bool):
+        """Chi-square observation of bytes already read: ``(side, missing reason)``. No I/O."""
+        if not self.COLLECT_CHI_SQUARE:
+            return None, "not_collected"
+        if defer:
+            return None, "deferred_under_load"
+        return measure_counts(counts if counts is not None else byte_counts(data), file_size), None
+
+    def _sample(self, path: Path, *, defer_blocks: bool = False, defer_chi: bool = False) -> _Sample | None:
         if self._safe_path(path) is None:
             return None
         descriptor = None
@@ -213,18 +240,23 @@ class FolderMonitor:
             # Header label from the bytes already read (no further I/O), taken
             # whether or not block measurement is deferred below.
             header, examined = classify(data, metadata.st_size) if self.COLLECT_FILE_HEADER else (None, None)
+            counts = None
             if not self.COLLECT_BLOCK_ENTROPY:
-                return _Sample(shannon_entropy(data), metadata.st_size, metadata.st_mtime_ns, None, "not_measured",
-                               header, examined)
-            if defer_blocks:
+                whole, blocks, blocks_missing = shannon_entropy(data), None, "not_measured"
+            elif defer_blocks:
                 # Same 64 KiB sample and original whole-sample calculation; only
                 # the extra block measurement is skipped, and that is recorded.
-                return _Sample(shannon_entropy(data), metadata.st_size, metadata.st_mtime_ns, None,
-                               "deferred_under_load", header, examined)
-            # One pass over the bytes already read (the file is not reread). The
-            # whole-sample value is bit-identical to shannon_entropy(data).
-            whole, blocks = measure_sample(data, metadata.st_size)
-            return _Sample(whole, metadata.st_size, metadata.st_mtime_ns, blocks, None, header, examined)
+                whole, blocks, blocks_missing = shannon_entropy(data), None, "deferred_under_load"
+            else:
+                # One pass over the bytes already read (the file is not reread). The
+                # whole-sample value is bit-identical to shannon_entropy(data).
+                whole, blocks, counts = measure_sample_with_counts(data, metadata.st_size)
+                blocks_missing = None
+            # Chi-square from the same bytes, reusing the block pass's counts when
+            # it ran (no further I/O).
+            chi, chi_missing = self._chi_side(data, counts, metadata.st_size, defer_chi)
+            return _Sample(whole, metadata.st_size, metadata.st_mtime_ns, blocks, blocks_missing, header, examined,
+                           chi, chi_missing)
         except (FileNotFoundError, IsADirectoryError):
             return None
         except OSError as error:
@@ -260,6 +292,22 @@ class FolderMonitor:
             operation,
             before_sampled=before is not None,
             after_sampled=after is not None,
+        )
+
+    def _chi_evidence(self, before: _Sample | None, after: _Sample | None, operation: str):
+        """Chi-square evidence for one event, or None when collection is switched off.
+
+        As with header evidence, "before" is the stored sample of the source path;
+        for a move it is never replaced by the destination's cached sample.
+        """
+        if not self.COLLECT_CHI_SQUARE:
+            return None
+        return chi_square_evidence(
+            before.chi if before is not None else None,
+            after.chi if after is not None else None,
+            operation,
+            before_unmeasured=before.chi_missing if before is not None and before.chi is None else None,
+            after_unmeasured=after.chi_missing if after is not None and after.chi is None else None,
         )
 
     def _remember(self, path: str, sample: _Sample | None) -> None:
@@ -307,6 +355,7 @@ class FolderMonitor:
         self._baseline_warning_sent = False
         self._dropped = 0
         self._block_deferred = 0
+        self._chi_deferred = 0
         self._correlation = CorrelationTracker(self.correlation_window_seconds, self.MAX_CORRELATION_PATHS)
         while not self._pending.empty():
             try:
@@ -385,9 +434,12 @@ class FolderMonitor:
                 # below; reported separately, never as the event's before side.
                 replaced = self._baseline.get(str(path)) if operation == "moved" else None
             # Overload criterion (see BLOCK_DEFER_AGE_SECONDS): the age of this
-            # notification. Only the extra block measurement is deferred.
-            defer_blocks = self.COLLECT_BLOCK_ENTROPY and now - observed_at > self.BLOCK_DEFER_AGE_SECONDS
-            after = None if operation == "deleted" else self._sample(path, defer_blocks=defer_blocks)
+            # notification. Only the extra block and chi-square measurements are deferred.
+            backlogged = now - observed_at > self.BLOCK_DEFER_AGE_SECONDS
+            defer_blocks = self.COLLECT_BLOCK_ENTROPY and backlogged
+            defer_chi = self.COLLECT_CHI_SQUARE and backlogged
+            after = None if operation == "deleted" else self._sample(path, defer_blocks=defer_blocks,
+                                                                      defer_chi=defer_chi)
             if operation == "modified" and _same_state(before, after):
                 continue
             if operation == "created" and _same_state(before, after) and key in recent:
@@ -409,6 +461,9 @@ class FolderMonitor:
             if evidence is not None and "deferred_under_load" in (evidence.before_missing, evidence.after_missing):
                 self._block_deferred += 1
             header = self._header_evidence(before, after, operation)
+            chi = self._chi_evidence(before, after, operation)
+            if chi is not None and "deferred_under_load" in (chi.before_missing, chi.after_missing):
+                self._chi_deferred += 1
             event = FileEvent(
                 timestamp=observed_at,
                 path=str(path),
@@ -424,6 +479,7 @@ class FolderMonitor:
                 block_entropy=evidence,
                 file_header=header,
                 operation_correlation=correlation,
+                chi_square=chi,
             )
             lag = max(0.0, time.time() - observed_at)
             self._last_lag = lag

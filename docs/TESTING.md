@@ -43,6 +43,20 @@ The suite covers configuration validation, missing evidence, sliding windows, si
 
 Other tests check strict loading of malformed evidence, SQLite, JSON and CSV persistence, ablation replay, older records without the field, the lab worker boundary (also in `tests/test_controller.py`), identical file I/O with correlation on and off, and identical scores, responses and engine snapshots for the 1,278 M3 pilot events under `m3-v1` and `m3b-v2`. One live-watchdog test is observational only.
 
+`tests/test_chi_square.py` covers the chi-square content evidence ([CHI_SQUARE_EVIDENCE.md](CHI_SQUARE_EVIDENCE.md)), which is off by default. Tests check:
+- all 256 byte categories, the expected count, 255 degrees of freedom and the exact statistic;
+- the upper-tail probability against high-precision (mpmath) reference values, including underflow;
+- the strict `p > 0.01` boundary, the 1,280-byte minimum, monotonicity and determinism;
+- strict loading of malformed or inconsistent evidence (impossible statistics, mismatched p-values, labels);
+- reuse of the block pass's byte counts with bit-identical Shannon values;
+- collection on and off, with no computation when off, identical emitted events, duplicate suppression, and identical file opens, reads and metadata queries (with block entropy on and off);
+- missing and deferred reasons, move semantics, bounded baseline memory and session reset;
+- the lab worker boundary for block-entropy and chi-square evidence (also in `tests/test_controller.py`);
+- SQLite, JSON and CSV persistence, ablation replay and older records;
+- identical scores, responses and engine snapshots for the 1,278 M3 pilot events under `m3-v1` and `m3b-v2`, and the unchanged policy fingerprint.
+
+One live-watchdog test is observational only. The full SciPy/mpmath comparison is a separate development check in the Step 3A evidence package; SciPy is not a project dependency.
+
 ## 2. Check alert-only behaviour first
 
 Start with a new data directory so the policy is known:

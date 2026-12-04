@@ -27,21 +27,34 @@ from .storage import EventStore
 from .telemetry import WATCHDOG_CAPABILITIES
 
 
+# Supplementary content evidence that only the folder monitor produces, from the
+# bytes it sampled itself. Worker telemetry is self-reported by the lab child, so
+# a non-null value is refused even when it is well formed (M3B Step 3A closed the
+# block-entropy gap; chi-square is refused from the start).
+_MONITOR_ONLY_EVIDENCE = (
+    ("block_entropy", "block-entropy"),
+    ("file_header", "file-header"),
+    ("operation_correlation", "operation-correlation"),
+    ("chi_square", "chi-square"),
+)
+
+
 def _worker_event_fields(value) -> dict:
     """Check a lab worker's event object before it becomes a FileEvent.
 
     Worker events are reported by the cooperative lab child, not observed by the
-    folder monitor, so they may not carry folder-monitor file-header or
-    operation-correlation evidence. A missing or null field is a normal worker
-    message (dataclass serialization adds it as null). Raising ValueError routes
-    a violation through the invalid-worker-response path.
+    folder monitor, so they may not carry folder-monitor block-entropy,
+    file-header, operation-correlation or chi-square evidence. A missing or null
+    field is a normal worker message (dataclass serialization adds it as null).
+    Raising ValueError routes a violation through the invalid-worker-response
+    path. Validating an evidence object would not establish where it came from,
+    so validity is not a reason to accept it.
     """
     if not isinstance(value, dict):
         raise ValueError("Worker event must be an object")
-    if value.get("file_header") is not None:
-        raise ValueError("Worker events cannot carry folder-monitor file-header evidence")
-    if value.get("operation_correlation") is not None:
-        raise ValueError("Worker events cannot carry folder-monitor operation-correlation evidence")
+    for field_name, label in _MONITOR_ONLY_EVIDENCE:
+        if value.get(field_name) is not None:
+            raise ValueError(f"Worker events cannot carry folder-monitor {label} evidence")
     return value
 
 
@@ -200,6 +213,8 @@ class Controller(QObject):
                 "block_entropy_deferred": getattr(monitor, "block_deferred_count", 0) if monitor else 0,
                 # In-window operation-correlation records removed by its capacity limit (evidence only).
                 "correlation_evicted": getattr(monitor, "correlation_evicted_count", 0) if monitor else 0,
+                # Observations whose chi-square evidence was deferred under load (evidence only).
+                "chi_square_deferred": getattr(monitor, "chi_square_deferred_count", 0) if monitor else 0,
                 "late_observations": self.late_observations,
                 "stale_events_ignored": self.stale_events_ignored}
 

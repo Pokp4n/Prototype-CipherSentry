@@ -168,12 +168,13 @@ def run_attribution_probe(output: Path, files: int = 12, workspace: Path | None 
 
     def observed(event) -> None:
         item = event.to_dict()
-        # Block-entropy, file-header and operation-correlation evidence (M3B
-        # Steps 1, 1b and 2) are not part of the attribution report; leaving them
-        # out keeps the report format unchanged.
+        # Block-entropy, file-header, operation-correlation and chi-square
+        # evidence (M3B Steps 1, 1b, 2 and 3A) are not part of the attribution
+        # report; leaving them out keeps the report format unchanged.
         item.pop("block_entropy", None)
         item.pop("file_header", None)
         item.pop("operation_correlation", None)
+        item.pop("chi_square", None)
         item["received_monotonic"] = time.monotonic()
         with lock:
             observations.append(item)

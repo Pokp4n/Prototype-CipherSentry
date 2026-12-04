@@ -20,6 +20,7 @@ from PySide6.QtCore import QEventLoop, QProcess
 from PySide6.QtWidgets import QApplication
 
 from ciphersentry.controller import Controller
+from ciphersentry.engine import FileEvent
 
 
 @pytest.fixture(scope="module")
@@ -200,7 +201,8 @@ def test_default_alert_only_reports_high_risk_without_containment(live_controlle
 
 
 @pytest.mark.parametrize("fault", ["event_pid", "creation_time", "duplicate_ready", "premature_complete",
-                                   "file_header", "operation_correlation", "event_not_object"])
+                                   "file_header", "operation_correlation", "block_entropy", "chi_square",
+                                   "event_not_object"])
 def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
         live_controller, qt_application, monkeypatch, fault):
     controller, errors = live_controller
@@ -237,6 +239,26 @@ def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
             "format": "operation-correlation-v1", "collector": "folder-monitor", "window_seconds": 10.0,
             "move_source": None, "history": None, "history_missing": "not-observed", "destination": None,
             "relationship": "no-recent-observation-of-path"}
+    elif fault == "block_entropy":
+        # Folder-monitor block evidence cannot come from the worker, even when valid (M3B Step 3A).
+        assert message["event"]["block_entropy"] is None
+        message["event"]["block_entropy"] = {
+            "format": "block-entropy-v1", "block_size": 4096,
+            "before": None, "before_missing": "not_in_baseline",
+            "after": {"file_size": 8, "sample_bytes": 8, "short_read": False, "entropy": [3.0]},
+            "after_missing": None, "blocks": None, "summary": None}
+        FileEvent(**message["event"])  # well formed: refused for its provenance, not its format
+    elif fault == "chi_square":
+        # Folder-monitor chi-square evidence cannot come from the worker, even when valid.
+        assert message["event"]["chi_square"] is None
+        message["event"]["chi_square"] = {
+            "format": "chi-square-v1", "collector": "folder-monitor", "degrees_of_freedom": 255,
+            "minimum_sample_bytes": 1280, "p_threshold": 0.01,
+            "before": None, "before_missing": "not_in_baseline",
+            "after": {"status": "below-minimum-sample", "sample_bytes": 8, "file_size": 8, "short_read": False,
+                      "statistic": None, "p_value": None, "log10_p_value": None, "uniformity": None},
+            "after_missing": None, "comparison": "not-comparable-missing", "sample_lengths_equal": None}
+        FileEvent(**message["event"])  # well formed: refused for its provenance, not its format
     elif fault == "event_not_object":
         message["event"] = ["not", "an", "object"]
     else:
