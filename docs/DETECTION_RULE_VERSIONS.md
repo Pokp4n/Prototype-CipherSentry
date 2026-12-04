@@ -7,13 +7,38 @@ CipherSentry's risk policy has two parts:
 
 Rule versioning lets experimental rules be added, switched on and off, and compared without changing or contaminating the Milestone 3 baseline.
 
-**Status (M3B Step 0):** the versioning mechanism is **implemented and tested**. **No experimental rule is implemented yet**, so `m3b-v2` currently scores exactly like `m3-v1`. Weights, thresholds and indicator formulas are unchanged.
+**Status (M3B Step 3B):** the versioning mechanism is **implemented and tested** (Step 0). Two opt-in experimental rules are now **implemented and tested** (Step 3B), and neither is enabled by default. `m3b-v2` with no rule named still scores exactly like `m3-v1`, and `m3-v1` is unchanged.
 
 **Step 1:** the folder monitor also records [block-level entropy evidence](BLOCK_ENTROPY_EVIDENCE.md). It is evidence only. No rule version reads it, so scores under both versions are unchanged.
 
 **Steps 1b and 2:** the folder monitor also records [file-header signature evidence](FILE_HEADER_EVIDENCE.md) and [operation-correlation evidence](OPERATION_CORRELATION_EVIDENCE.md). Both are evidence only. No rule version reads them, and the replay tests show identical scores with and without them.
 
-**Step 3A:** the folder monitor can also record [chi-square content evidence](CHI_SQUARE_EVIDENCE.md) (off by default). It is evidence only. No rule version reads it, and the replay tests show identical scores with and without it under both versions. No experimental rule is registered yet; any chi-square rule belongs to Step 3B.
+**Step 3A:** the folder monitor can also record [chi-square content evidence](CHI_SQUARE_EVIDENCE.md) (off by default). It is evidence only. No rule version reads it, and the replay tests show identical scores with and without it under both versions. (Historical: no rule read it until Step 3B.)
+
+**Step 3B:** two experimental rules read supplementary evidence, and only when named under `m3b-v2`. Full definitions, research basis and results are in [EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md).
+
+| Rule | Indicator | What it adds |
+| --- | --- | --- |
+| `entropy-chi-square-transition-v1` | Entropy change | Distinct paths whose folder-monitor chi-square evidence moves from uniformity rejected (p ≤ 0.01) to not rejected (p > 0.01), united with the Shannon paths. Same tiers (1 / 2 / 3+ paths = 25% / 67% / 100%) and weight |
+| `operations-related-paths-v1` | Repeated operations | Distinct paths whose current change is corroborated by an earlier change of the same path in the window (operation-correlation evidence). Uses the greater of the original and related-path fractions (3–5 paths = 50%, 6+ = 100%) |
+
+- **Rule off:** its code path is exactly the `m3-v1` path, and the evidence has no effect.
+- **Unchanged:** frequency, directory spread and process context (zero points). There is no sixth indicator, no extra weight and no renormalization.
+- **Alert-only:** an assessment made with any experimental rule is never eligible for containment, and the response policy refuses it in every mode.
+- **Collection:** when a selected rule needs evidence that is off by default (chi-square), the Controller turns it on for that monitoring session only. Selecting such a rule during a session that lacks that evidence is refused until monitoring is restarted.
+
+### Step 3B development policies
+
+| Policy | Evaluation name | Rules | Weights (frequency / entropy / operations / spread / context) | SHA-256 |
+| --- | --- | --- | --- | --- |
+| A | `m3-v1` (default) | none (frozen) | 30 / 35 / 25 / 10 / 0 | `dce51df451e15491ee075618bfe0c09c9268f8f8343686ce9102477f85d6bc97` |
+| — | `m3b-v2` | none | 30 / 35 / 25 / 10 / 0 | `48dda602f933aef3e06e57d53dcb87d5637655aa21fa419e08559d380fb8da8c` (unchanged) |
+| B | `m3b-v2-policy-b` | both | 30 / 35 / 25 / 10 / 0 | `757b522d05c24bee2e099b3e9f4a46b68ef8934e4dbf9d304c6866a4f9b660de` |
+| C | `m3b-v2-policy-c` | both | 35 / 25 / 30 / 10 / 0 | `3c3cb991ff1309e9caaa44ad3438ccd8a69276523c1af005b9621daaa9e718a7` |
+
+- **Common settings:** all four use a 10 s window and thresholds 40 / 75.
+- **Status of B and C:** development candidates, not frozen and not defaults.
+- **Policy C weights:** project-defined, not published research weights. With them, frequency, operations and spread alone can reach High (35 + 30 + 10 = 75) without any entropy evidence. A test demonstrates this on a benign bulk text rewrite.
 
 ## Versions
 
@@ -38,7 +63,7 @@ Unknown versions, unregistered rules, duplicates, and rules under `m3-v1` are re
 - **Exact M3 reproduction.** A test replays all 1,278 observed events from the 32 committed pilot runs through the engine. Every recorded level and score is reproduced under `m3-v1`, and under `m3b-v2` with no rules enabled.
 - **Older code** does not understand `m3b-v2` settings. It would reject them and fall back to its defaults, which are `m3-v1`.
 
-## How a future rule is added, enabled and disabled
+## How a rule is added, enabled and disabled
 
 1. Register the rule name and a one-line description in `EXPERIMENTAL_RULES`.
 2. Implement it in the engine behind `config.uses_rule("<name>")`. With the rule off, the code path must be exactly the `m3-v1` path.

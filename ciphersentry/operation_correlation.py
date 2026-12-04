@@ -1,4 +1,4 @@
-"""Operation and replacement correlation evidence (M3B Step 2). Evidence only: never scored.
+"""Operation and replacement correlation evidence (M3B Step 2). Unscored except by one opt-in experimental rule.
 
 Watchdog reports path-level notifications. For a move it reports both the
 source and the destination path, but before Step 2 an event kept only the
@@ -22,7 +22,9 @@ related only by an explicit move notification. Related operations are not
 suspicious in themselves (applications save documents by writing a temporary
 file and moving it over the original). A missing history is unknown evidence,
 never evidence of benign or malicious activity. Nothing here contributes to a
-risk score, an alert, a response or containment. It performs no file I/O.
+risk score, an alert, a response or containment. The only reader that scores it
+is the opt-in m3b-v2 rule operations-related-paths-v1 in ciphersentry/engine.py
+(M3B Step 3B), never m3-v1. It performs no file I/O.
 See docs/OPERATION_CORRELATION_EVIDENCE.md.
 """
 from __future__ import annotations

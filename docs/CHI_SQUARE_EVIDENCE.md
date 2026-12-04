@@ -2,8 +2,8 @@
 
 **Status:**
 - **Implemented and tested:** Pearson chi-square goodness-of-fit evidence (`chi-square-v1`), computed from the folder monitor's existing sample.
-- **Evidence only:** never scored. It does not change scores, alerts, responses or containment eligibility.
-- **Off by default:** collection is opt-in through `FolderMonitor.COLLECT_CHI_SQUARE`. Default activation is a separate review decision.
+- **Unscored by default:** under `m3-v1`, and under `m3b-v2` without the rule, it does not change scores, alerts, responses or containment eligibility. Since M3B Step 3B it is read by one opt-in, alert-only experimental rule, `entropy-chi-square-transition-v1` ([EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md)).
+- **Off by default:** collection is opt-in through `FolderMonitor.COLLECT_CHI_SQUARE`. Default activation is a separate review decision. Since Step 3B, selecting the experimental rule also enables collection, for that monitoring session only.
 - **Detection value not established:** a small development-data comparison is reported below. It is not an independent evaluation.
 
 **Code:**
@@ -18,7 +18,7 @@
 |---|---|---|
 | Input | Whole files | The monitor's existing sample: the first `min(file size, 64 KiB)` bytes, already read for Shannon entropy |
 | Condition | Chi-square threshold listed as 0.01 (Table 3); the paper cites the ENT tool, which reports the chi-square probability as a percentage | Pearson chi-square, 255 degrees of freedom, upper-tail probability, strict `p > 0.01` (1%). `p == 0.01` does not meet it |
-| Use | One file classified on its own | Recorded before and after each observed change; never scored |
+| Use | One file classified on its own | Recorded before and after each observed change; scored only by the opt-in Step 3B transition rule |
 | Reported performance | Table 6: chi-square accuracy 0.90, recall 0.74, precision 0.86, F1 0.79 (Shannon: 0.75, 0.86, 0.50, 0.63), over a much larger mixed corpus | Not claimed. See the development-data comparison below |
 
 CipherSentry's method is a **research-supported adaptation**, not a reproduction of Paper 23's algorithm, data or results. The settings differ:
@@ -114,7 +114,7 @@ class ChiSquareMonitor(FolderMonitor):
 controller = Controller(data_dir, monitor_factory=ChiSquareMonitor)
 ```
 
-The Step 3A integration harness (`harness/run_s3a.py`) does exactly this and asserts that `FolderMonitor.COLLECT_CHI_SQUARE` is still `False`. Turning collection on changes only the stored evidence. It does not change the rule version, the policy fingerprint, scores, alerts or responses.
+The Step 3A integration harness (`harness/run_s3a.py`) does exactly this and asserts that `FolderMonitor.COLLECT_CHI_SQUARE` is still `False`. Turning collection on changes only the stored evidence. It does not change the rule version, the policy fingerprint, scores, alerts or responses. (Since Step 3B, the Controller also turns collection on for one session when the active policy names `entropy-chi-square-transition-v1`; see [EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md).)
 
 ## Trust boundary for supplementary evidence (Phase B)
 
@@ -222,7 +222,7 @@ All measurements were taken on one Windows 11 laptop on AC power, behind the M4 
 
 ## Remaining work
 
-- **Step 3B decision:** whether the transition condition (D) becomes an opt-in `m3b-v2` experimental rule. It should be evaluated on originals that are already uniform-like (to measure its added value over C) and on held-out data before any default scoring.
+- **Step 3B decision:** whether the transition condition (D) becomes an opt-in `m3b-v2` experimental rule. It should be evaluated on originals that are already uniform-like (to measure its added value over C) and on held-out data before any default scoring. *Implemented in Step 3B as `entropy-chi-square-transition-v1` (off by default, alert-only). Held-out evaluation and originals that are already uniform-like remain for Step 3C; see [EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md).*
 - **Development dependency: Windows `WinError 32` sampling/delete conflict.** The monitor's sample read (`os.open` without delete sharing) can make another process's delete of the same file fail. It recurred about once per run in Steps 2 and 3A. It must be resolved, as a separate focused change, before final live detection validation. It was not changed in Step 3A.
 - **Default activation of collection:** a separate decision after reviewing the performance results.
 - **GUI explanation:** M7.

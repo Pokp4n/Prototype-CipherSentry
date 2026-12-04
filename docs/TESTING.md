@@ -57,6 +57,14 @@ Other tests check strict loading of malformed evidence, SQLite, JSON and CSV per
 
 One live-watchdog test is observational only. The full SciPy/mpmath comparison is a separate development check in the Step 3A evidence package; SciPy is not a project dependency.
 
+`tests/test_experimental_rules.py` covers the two opt-in Step 3B scoring rules ([EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md)). Tests check:
+- registration, opt-in under `m3b-v2` only, and canonical, reproducible fingerprints for policies A, B and C;
+- Shannon-only, chi-square-only and overlapping paths counted once; unchanged tiers and cap; already-uniform originals, missing, deferred, below-minimum and short-read measurements giving no credit; missing evidence keeping the Shannon contribution and being listed; equal and different sample lengths reported separately;
+- related paths in a mixed scenario (3 paths: 0 to 50%; 6 paths: 50% to 100%), each target counted once, unrelated operations, temporary-file saves and renames, missing, expired, out-of-order, uncorroborated and self-corroborating histories, a shorter engine window, missing correlation evidence and Windows paths;
+- no effect when a rule is off; policy C reaching High without entropy on a benign bulk rewrite; the M3 pilot replayed under policy B;
+- alert-only responses in every mode, no file I/O during scoring, persistence, export and ablation replay, lab evidence never scored;
+- monitor-produced evidence driving the chi-square rule, collection off by default, collection for one session when the rule is selected, and a mid-session rule change requiring a restart.
+
 ## 2. Check alert-only behaviour first
 
 Start with a new data directory so the policy is known:

@@ -44,7 +44,10 @@ def test_frozen_policy_matches_the_current_engine_defaults():
 
 def test_evaluation_policies_default_to_m3_v1_and_are_valid_engine_configs():
     assert w.DEFAULT_POLICY_VERSION == "m3-v1"
-    assert set(w.EVALUATION_POLICIES) == {"m3-v1", "m3b-v2"}
+    # M3B Step 3B added the development candidates B and C; m3-v1 and m3b-v2 are unchanged.
+    assert set(w.EVALUATION_POLICIES) == {"m3-v1", "m3b-v2", "m3b-v2-policy-b", "m3b-v2-policy-c"}
+    assert w.evaluation_policy("m3b-v2")["policy"] == {**w.FROZEN_POLICY, "rules_version": "m3b-v2",
+                                                       "experimental_rules": []}
     baseline = w.evaluation_policy("m3-v1")
     assert baseline["policy"] == w.FROZEN_POLICY and baseline["status"] == "frozen"
     experimental = w.evaluation_policy("m3b-v2")

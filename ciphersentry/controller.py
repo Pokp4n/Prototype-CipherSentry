@@ -16,7 +16,9 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from .containment import ManagedContainment
 from .process_identity import OwnedProcessLaunch
-from .engine import Assessment, FileEvent, RiskConfig, RiskEngine
+from .engine import (
+    RULE_CHI_SQUARE_TRANSITION, RULE_RELATED_PATHS, Assessment, FileEvent, RiskConfig, RiskEngine,
+)
 from .etw_correlation import FolderWriteCorrelation
 from .etw_sidecar import CollectorReadiness, collector_readiness
 from .etw_watchdog_probe import CandidateMatch
@@ -56,6 +58,20 @@ def _worker_event_fields(value) -> dict:
         if value.get(field_name) is not None:
             raise ValueError(f"Worker events cannot carry folder-monitor {label} evidence")
     return value
+
+
+def _required_collection(config: RiskConfig) -> dict[str, str]:
+    """Monitor collection switches that the selected experimental rules read (M3B Step 3B).
+
+    Default policies (m3-v1, or m3b-v2 without these rules) need none, so
+    default monitoring is unchanged.
+    """
+    required = {}
+    if config.uses_rule(RULE_CHI_SQUARE_TRANSITION):
+        required["COLLECT_CHI_SQUARE"] = "chi-square"
+    if config.uses_rule(RULE_RELATED_PATHS):
+        required["COLLECT_OPERATION_CORRELATION"] = "operation-correlation"
+    return required
 
 
 class Controller(QObject):
@@ -179,6 +195,17 @@ class Controller(QObject):
                 values[name] = self.settings["risk_config"][name]
         values["high_threshold"] = threshold
         config = RiskConfig.from_dict(values)
+        # Evidence collection is fixed for a monitoring session (M3B Step 3B). A
+        # rule whose evidence the running monitor is not collecting would be scored
+        # without it, so it is refused until monitoring is restarted.
+        running = self.monitor if self.monitor is not None else self._pending_monitor
+        if running is not None:
+            lacking = [label for attribute, label in _required_collection(config).items()
+                       if hasattr(running, attribute) and getattr(running, attribute) is not True]
+            if lacking:
+                raise ValueError(f"Stop monitoring before selecting this experimental rule: {', '.join(lacking)} "
+                                 "evidence is not being collected in the current session. Save the policy, then "
+                                 "start monitoring again.")
         settings = {"schema_version": 2, "threshold": config.high_threshold,
                     "auto_contain": bool(auto_contain), "response_mode": "simulation" if auto_contain else "alert_only",
                     "risk_config": config.to_dict()}
@@ -263,6 +290,18 @@ class Controller(QObject):
         if hasattr(monitor, "correlation_window_seconds"):
             # Operation-correlation evidence uses the engine's evidence window as its horizon.
             monitor.correlation_window_seconds = self.engine.window_seconds
+        # Collect the evidence that the selected experimental rules read, for this
+        # session's monitor only; the class defaults (chi-square off) are unchanged.
+        enabled = []
+        for attribute, label in _required_collection(self.engine.config).items():
+            if hasattr(monitor, attribute) and getattr(monitor, attribute) is not True:
+                setattr(monitor, attribute, True)
+                enabled.append(label)
+        if enabled:
+            self.store.record_action(
+                "experimental_evidence_collection",
+                f"{', '.join(enabled)} evidence collection enabled for this monitoring session because the selected "
+                f"policy uses experimental rules {', '.join(self.engine.config.experimental_rules)}.")
         self._pending_monitor = monitor
 
         def prepare() -> None:

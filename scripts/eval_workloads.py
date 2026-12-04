@@ -49,8 +49,19 @@ FROZEN_POLICY = {
 }
 
 # Same weights, thresholds and window as M3; only the detection-rule version
-# differs. No experimental rule is implemented yet, so it scores like m3-v1.
+# differs. With no experimental rule named it scores exactly like m3-v1.
 M3B_V2_POLICY = {**FROZEN_POLICY, "rules_version": "m3b-v2", "experimental_rules": []}
+
+# M3B Step 3B development candidates (policy A is m3-v1). Both enable the two
+# implemented experimental rules; C also uses project-defined alternative weights
+# (not published research weights). Neither is frozen or a default; both are
+# evaluated alert-only. With these weights, C can reach High (75) without any
+# entropy evidence when frequency, operations and spread are all maximal
+# (35 + 30 + 10), which the Step 3B tests and documentation disclose.
+STEP3B_RULES = ["entropy-chi-square-transition-v1", "operations-related-paths-v1"]
+STEP3B_POLICY_B = {**FROZEN_POLICY, "rules_version": "m3b-v2", "experimental_rules": STEP3B_RULES}
+STEP3B_POLICY_C = {**STEP3B_POLICY_B,
+                   "weights": {"frequency": 35, "entropy": 25, "operations": 30, "spread": 10, "context": 0}}
 
 DEFAULT_POLICY_VERSION = "m3-v1"
 EVALUATION_POLICIES = {
@@ -59,6 +70,13 @@ EVALUATION_POLICIES = {
     "m3b-v2": {"policy": M3B_V2_POLICY, "status": "experimental",
                "note": "M3B experimental rules; not frozen. Results are development evidence until the "
                        "rules are frozen and evaluated on new held-out workloads."},
+    "m3b-v2-policy-b": {"policy": STEP3B_POLICY_B, "status": "experimental",
+                        "note": "M3B Step 3B policy B: both experimental rules with the m3-v1 weights. Development "
+                                "candidate, not frozen; alert-only."},
+    "m3b-v2-policy-c": {"policy": STEP3B_POLICY_C, "status": "experimental",
+                        "note": "M3B Step 3B policy C: both experimental rules with project-defined weights "
+                                "35/25/30/10/0. Development candidate, not frozen; alert-only. Can reach High "
+                                "without entropy evidence."},
 }
 
 

@@ -1,4 +1,4 @@
-"""Pearson chi-square byte-distribution evidence (M3B Step 3A). Evidence only: never scored.
+"""Pearson chi-square byte-distribution evidence (M3B Step 3A). Unscored except by one opt-in experimental rule.
 
 The folder monitor already reads at most the first 64 KiB of a file. This module
 tests whether the byte values of that same sample are consistent with a uniform
@@ -34,8 +34,10 @@ underflows to 0.0, so an underflowed probability is a measurement, not a gap.
 The implementation is checked against SciPy and mpmath (see
 docs/CHI_SQUARE_EVIDENCE.md); it uses only the standard library.
 
-Nothing here contributes to a risk score, an alert or a response decision. No
-raw bytes or byte histograms are kept.
+Nothing here contributes to a risk score, an alert or a response decision. The
+only reader that scores it is the opt-in m3b-v2 rule
+entropy-chi-square-transition-v1 in ciphersentry/engine.py (M3B Step 3B), never
+m3-v1. No raw bytes or byte histograms are kept.
 """
 from __future__ import annotations
 

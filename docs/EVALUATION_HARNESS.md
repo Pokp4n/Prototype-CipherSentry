@@ -137,7 +137,7 @@ $py = "<venv>\Scripts\python.exe"
 & $py -m scripts.evaluate --output <new-results-dir> --split heldout --repeats 10 # final study
 ```
 
-`--policy` selects the detection-rule policy. The default, `m3-v1`, is the Milestone 3 baseline; `m3b-v2` is experimental. The selected version is recorded in every output (format 2). See [DETECTION_RULE_VERSIONS.md](DETECTION_RULE_VERSIONS.md).
+`--policy` selects the detection-rule policy. The default, `m3-v1`, is the Milestone 3 baseline; `m3b-v2`, `m3b-v2-policy-b` and `m3b-v2-policy-c` are experimental (the last two are the Step 3B development policies; see [EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md)). The selected version is recorded in every output (format 2). See [DETECTION_RULE_VERSIONS.md](DETECTION_RULE_VERSIONS.md).
 
 Format 2 run records also store `block_entropy` evidence for each observed event, or `null` when it was not collected. This evidence is not scored. The M3 pilot records (format 1) have no block evidence. See [BLOCK_ENTROPY_EVIDENCE.md](BLOCK_ENTROPY_EVIDENCE.md).
 

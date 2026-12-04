@@ -1,6 +1,6 @@
 # Operation and replacement correlation evidence
 
-**Status (M3B Step 2):** implemented, tested and **on by default** (`FolderMonitor.COLLECT_OPERATION_CORRELATION = True`). It is **evidence only**: it contributes nothing to any score, alert, response or containment decision under `m3-v1` or `m3b-v2`, and it does not change the policy fingerprint. There is no GUI or settings control (it can be switched off only in code, by a subclass or instance attribute). Its explanation in the GUI is planned for M7.
+**Status (M3B Step 2):** implemented, tested and **on by default** (`FolderMonitor.COLLECT_OPERATION_CORRELATION = True`). It contributes nothing to any score, alert, response or containment decision under `m3-v1`, or under `m3b-v2` without an experimental rule, and it does not change those policies' fingerprints. Since M3B Step 3B it is read by one opt-in, alert-only experimental rule, `operations-related-paths-v1` ([EXPERIMENTAL_SCORING_RULES.md](EXPERIMENTAL_SCORING_RULES.md)). There is no GUI or settings control (it can be switched off only in code, by a subclass or instance attribute). Its explanation in the GUI is planned for M7.
 
 ## Purpose
 
@@ -107,7 +107,7 @@ A replacement relationship does not prove encryption, and a rename or extension 
   - a `move_source` without a destination, or the reverse.
   `FileEvent` also refuses evidence whose `move_source` does not match whether the event is a move. A valid `collector` is a provenance claim in the data, not proof.
 - **Lab worker boundary:** worker events are reported by the cooperative lab child, not observed by the folder monitor. The Controller rejects any worker event with non-null `operation_correlation` through the invalid-worker-response path (the run fails closed and its evidence is kept). A null field is accepted, because dataclass serialization in the worker adds it.
-- **Imported evidence** (ablation replay) is validated strictly but is still a claim. It is carried through replay and never scored.
+- **Imported evidence** (ablation replay) is validated strictly but is still a claim. It is carried through replay; only the opt-in Step 3B rule reads it, and replayed assessments never authorize a response.
 - **Outstanding dependency (unchanged):** a lab worker event carrying *valid* `block_entropy` evidence is still accepted. This gap is not widened by Step 2, but it must be closed before any supplementary evidence contributes to scoring in M3B Step 3. *Closed in M3B Step 3A (worker `block_entropy` and `chi_square` evidence is now rejected).*
 - **Privacy:** the evidence adds a second path (the move source) and sometimes a third (`arrived_by_move_from`) to stored events and exports. These are paths inside the monitored folder, like the existing `path` column.
 
@@ -119,7 +119,7 @@ A replacement relationship does not prove encryption, and a rename or extension 
 
 ## Scoring and containment invariants
 
-No rule version reads the field. The following are unchanged:
+No rule version reads the field unless the Step 3B experimental rule `operations-related-paths-v1` is named under `m3b-v2`. The following are unchanged:
 - weights 30/35/25/10/0, the 10 s window and thresholds 40/75;
 - the indicator calculations, the late-observation (`Unscored`) handling and the duplicate filter;
 - the response and containment policy;
@@ -167,6 +167,6 @@ Evidence: `Research-Evidence\M3B-Step2-20261204`.
 
 - Close the worker-supplied `block_entropy` provenance gap before any supplementary evidence is scored. *Done in M3B Step 3A.*
 - **Outstanding (pre-existing) — Windows `WinError 32`:** while the monitor holds a file open for its entropy sample, another process's delete of that file can fail (sharing violation). Observed once in the Step 2 check. Opening the sample with delete sharing, or otherwise shortening or avoiding the conflict, needs its own reviewed change and tests. It is not part of this evidence-only step.
-- Any rule that uses this evidence must be registered under `m3b-v2`, be off by default, and be evaluated on held-out workloads that include the legitimate counterexamples above.
+- Any rule that uses this evidence must be registered under `m3b-v2`, be off by default, and be evaluated on held-out workloads that include the legitimate counterexamples above. *`operations-related-paths-v1` (Step 3B) meets the first two; held-out evaluation remains for Step 3C. In development replay it changed no score, because the original operation count was already at least its tier ([details](EXPERIMENTAL_SCORING_RULES.md#material-limitation-found-during-validation)).*
 - Consider whether the cached destination's file-header label should be kept beside its entropy and size. It is not recorded in this step.
 - History is path-string based. Case-only renames on Windows, and paths reached through different spellings, are separate keys.

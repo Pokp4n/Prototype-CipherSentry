@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import time
+from bisect import bisect_left, bisect_right
 from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -16,7 +17,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from .block_entropy import BlockEvidence
-from .chi_square import ChiSquareEvidence
+from .chi_square import P_THRESHOLD as CHI_P_THRESHOLD, ChiSquareEvidence
 from .file_header import HeaderEvidence
 from .operation_correlation import OperationCorrelation
 
@@ -39,9 +40,23 @@ RULE_VERSIONS = MappingProxyType({
     RULES_BASELINE: "Milestone 3 baseline rules, evaluated in the M3 pilot. Frozen.",
     RULES_EXPERIMENTAL: "Experimental M3B rules. Identical to m3-v1 except for the rules in experimental_rules.",
 })
-# Name -> description of each opt-in experimental rule. None is implemented yet,
-# so m3b-v2 currently scores exactly like m3-v1.
-EXPERIMENTAL_RULES: Mapping[str, str] = MappingProxyType({})
+# Name -> description of each opt-in experimental rule (M3B Step 3B). A rule is
+# read only under m3b-v2 when it is named in experimental_rules; with no rule
+# named, m3b-v2 scores exactly like m3-v1. Experimental rules are for alert-only
+# evaluation: an assessment made with any of them is never eligible for a process
+# action. See docs/DETECTION_RULE_VERSIONS.md.
+RULE_CHI_SQUARE_TRANSITION = "entropy-chi-square-transition-v1"
+RULE_RELATED_PATHS = "operations-related-paths-v1"
+EXPERIMENTAL_RULES: Mapping[str, str] = MappingProxyType({
+    RULE_CHI_SQUARE_TRANSITION:
+        "Entropy indicator: also count distinct paths whose folder-monitor chi-square evidence moves from "
+        "uniformity rejected (p <= 0.01) to not rejected (p > 0.01); the union with the Shannon paths uses "
+        "the existing tiers and weight.",
+    RULE_RELATED_PATHS:
+        "Repeated-operations indicator: also count distinct paths whose current change is corroborated by an "
+        "earlier change of the same path in the window (folder-monitor operation-correlation evidence); the "
+        "greater of the original and related-path fractions is used.",
+})
 
 
 @dataclass(frozen=True)
@@ -146,12 +161,14 @@ class FileEvent:
     file_header: HeaderEvidence | None = None
     # Optional operation-correlation evidence (M3B Step 2, operation-correlation-v1):
     # the observed move source and bounded same-path history. Recorded and
-    # exported, never read by the scoring code; validated strictly.
+    # exported; read for scoring only by the opt-in m3b-v2 rule
+    # operations-related-paths-v1 (never by m3-v1); validated strictly.
     operation_correlation: OperationCorrelation | None = None
     # Optional Pearson chi-square evidence of the sampled bytes (M3B Step 3A,
-    # chi-square-v1). Recorded and exported, never read by the scoring code;
-    # validated strictly (the statistic must fit its sample, the p-values must
-    # match the statistic).
+    # chi-square-v1). Recorded and exported; read for scoring only by the opt-in
+    # m3b-v2 rule entropy-chi-square-transition-v1 (never by m3-v1); validated
+    # strictly (the statistic must fit its sample, the p-values must match the
+    # statistic).
     chi_square: ChiSquareEvidence | None = None
 
     def __post_init__(self):
@@ -243,6 +260,132 @@ def _path_parts(path: str) -> tuple[str, str, str]:
     parsed = (PureWindowsPath if windows else PurePosixPath)(path)
     return (str(parsed).casefold() if windows else str(parsed),
             str(parsed.parent).casefold() if windows else str(parsed.parent), parsed.suffix.casefold())
+
+
+def _chi_square_transitions(events: list[FileEvent], paths: list[tuple[str, str, str]]) -> dict:
+    """Distinct paths with a valid chi-square transition (rule entropy-chi-square-transition-v1).
+
+    Only folder-monitor observations count: lab-worker events cannot carry this
+    evidence, and the rule never accepts it from any other source. The decision
+    uses the validated measurement objects (their computed comparison and
+    p-values), not a supplied label. A short read on either side gives no credit
+    in this first version. Missing, deferred and below-minimum measurements are
+    unknown evidence and are reported, never treated as benign or as a transition.
+    """
+    qualifying: set[str] = set()
+    unavailable: Counter = Counter()
+    by_length: Counter = Counter()
+    by_operation: Counter = Counter()
+    folder = with_evidence = comparable = short_read = 0
+    for event, path in zip(events, paths):
+        if event.source != "folder":
+            continue
+        folder += 1
+        evidence = event.chi_square
+        if evidence is None:
+            unavailable["no chi-square evidence"] += 1
+            continue
+        with_evidence += 1
+        before, after = evidence.before, evidence.after
+        # The same decision as the computed comparison (ChiSquareEvidence.comparison),
+        # read once from the validated sides: a side's p-value is None exactly when
+        # its sample is below the minimum, and "rejected" means p <= 0.01.
+        if before is None or after is None:          # NOT_COMPARABLE_MISSING
+            for side, reason in (("before", evidence.before_missing), ("after", evidence.after_missing)):
+                if reason is not None:
+                    unavailable[f"{side} {reason}"] += 1
+            continue
+        if before.p_value is None or after.p_value is None:   # NOT_COMPARABLE_BELOW_MINIMUM
+            unavailable["below the 1,280-byte minimum"] += 1
+            continue
+        comparable += 1
+        if not before.p_value <= CHI_P_THRESHOLD < after.p_value:   # not "rejected-to-not-rejected"
+            continue
+        if before.short_read or after.short_read:
+            short_read += 1
+            continue
+        by_length["equal-length" if before.sample_bytes == after.sample_bytes else "different-length"] += 1
+        by_operation[event.operation.casefold()] += 1
+        qualifying.add(path[0])
+    return {"paths": qualifying, "folder_observations": folder, "with_evidence": with_evidence,
+            "comparable": comparable, "short_read_excluded": short_read, "unavailable": dict(unavailable),
+            "transitions_by_sample_length": dict(by_length), "transitions_by_operation": dict(by_operation)}
+
+
+_RELATED_EARLIER = frozenset({"modified", "moved"})
+_RELATED_CURRENT = frozenset({"modified", "deleted", "moved"})
+# Correlation ages are stored to the millisecond (operation_correlation.AGE_DECIMALS).
+_RELATED_AGE_TOLERANCE = 0.0005 + 1e-6
+
+
+def _related_paths(events: list[FileEvent], paths: list[tuple[str, str, str]], window: float) -> dict:
+    """Distinct paths with a corroborated related change (rule operations-related-paths-v1).
+
+    A current folder-monitor modification or deletion qualifies when its
+    operation-correlation history says the same path was last modified or moved
+    within the window, and that earlier observation is present in this
+    assessment's group and window at the stated age. A current move qualifies
+    when, in addition, its destination was previously observed and the earlier
+    change is of its source. Creations never qualify, adjacency alone never
+    qualifies, and missing, expired, out-of-order or uncorroborated history gives
+    no credit. Event timestamps and correlation ages share one clock (the
+    monitor's notification time); an event whose ``observed_at`` differs from its
+    timestamp is not compared. Each target path counts once.
+    """
+    operations = [event.operation.casefold() for event in events]
+    earlier: dict[tuple[str, str], tuple[list[float], list[int]]] = {}
+    for position, (event, path, operation) in enumerate(zip(events, paths, operations)):
+        if event.source == "folder" and operation in _RELATED_EARLIER:
+            stamps, positions = earlier.setdefault((path[0], operation), ([], []))
+            stamps.append(event.timestamp)  # events are sorted by timestamp
+            positions.append(position)
+    qualifying: set[str] = set()
+    excluded: Counter = Counter()
+    patterns: Counter = Counter()
+    candidates = with_evidence = duplicates = 0
+    for position, (event, path, operation) in enumerate(zip(events, paths, operations)):
+        if event.source != "folder" or operation not in _RELATED_CURRENT:
+            continue
+        candidates += 1
+        evidence = event.operation_correlation
+        if evidence is None:
+            excluded["no operation-correlation evidence"] += 1
+            continue
+        with_evidence += 1
+        if event.observed_at is not None and event.observed_at != event.timestamp:
+            excluded["timestamp differs from the correlation clock"] += 1
+            continue
+        history = evidence.history
+        if history is None:
+            excluded[f"history {evidence.history_missing}"] += 1
+            continue
+        if history.last_operation not in _RELATED_EARLIER:
+            excluded[f"earlier operation was {history.last_operation}"] += 1
+            continue
+        if history.last_age_seconds > window:
+            excluded["earlier change outside the window"] += 1
+            continue
+        if operation == "moved":
+            if not evidence.destination.previously_observed:
+                excluded["move destination not previously observed"] += 1
+                continue
+            subject = _path_parts(evidence.move_source)[0]
+        else:
+            subject = path[0]
+        stamps, positions = earlier.get((subject, history.last_operation), ((), ()))
+        expected = event.timestamp - history.last_age_seconds
+        low = bisect_left(stamps, expected - _RELATED_AGE_TOLERANCE)
+        high = bisect_right(stamps, min(expected + _RELATED_AGE_TOLERANCE, event.timestamp))
+        if not any(positions[index] < position for index in range(low, high)):
+            excluded["earlier change not corroborated in this window"] += 1
+            continue
+        if path[0] in qualifying:
+            duplicates += 1
+            continue
+        qualifying.add(path[0])
+        patterns[f"{history.last_operation} then {operation}"] += 1
+    return {"paths": qualifying, "candidates": candidates, "with_evidence": with_evidence,
+            "duplicate_targets": duplicates, "excluded": dict(excluded), "patterns": dict(patterns)}
 
 
 def _stable_lab_identity(event: FileEvent) -> float | None:
@@ -412,22 +555,82 @@ class RiskEngine:
         comparable = [event for event in events if valid_entropy(event.entropy_before) and valid_entropy(event.entropy_after)]
         rises = {_path_parts(event.path)[0] for event in comparable if event.entropy_after >= 7.0 and event.entropy_after - event.entropy_before >= 1.0}
         rise_count = len(rises)
-        entropy = self._signal("entropy", "Entropy change", f"{rise_count} rises / {len(comparable)} sampled observations",
-            1.0 if rise_count >= 3 else .67 if rise_count == 2 else .25 if rise_count else 0,
-            f"{rise_count} distinct paths rose by at least 1 bit/byte to at least 7 bits/byte. "
+        entropy_value = f"{rise_count} rises / {len(comparable)} sampled observations"
+        entropy_fraction = 1.0 if rise_count >= 3 else .67 if rise_count == 2 else .25 if rise_count else 0
+        entropy_text = (f"{rise_count} distinct paths rose by at least 1 bit/byte to at least 7 bits/byte. "
             f"{len(events) - len(comparable)} observations lack comparable samples. Missing samples are unknown evidence. "
-            "Compression and legitimate encryption can produce similar changes; partial modifications may be missed.", bool(comparable))
+            "Compression and legitimate encryption can produce similar changes; partial modifications may be missed.")
+        entropy_available = bool(comparable)
+        # Experimental rules (m3b-v2 only). Each block runs only when its rule is
+        # named; otherwise every value above and below is the m3-v1 value.
+        experimental: dict = {}
+        experimental_missing: list[str] = []
+        if self.config.uses_rule(RULE_CHI_SQUARE_TRANSITION):
+            chi = _chi_square_transitions(events, paths)
+            chi_paths = chi.pop("paths")
+            qualifying = rises | chi_paths
+            both = len(rises & chi_paths)
+            total = len(qualifying)
+            entropy_value = (f"{total} qualifying paths ({rise_count - both} Shannon only, {len(chi_paths) - both} "
+                             f"chi-square only, {both} both) / {len(comparable)} sampled observations")
+            entropy_fraction = 1.0 if total >= 3 else .67 if total == 2 else .25 if total else 0
+            entropy_text += (
+                f" Experimental rule {RULE_CHI_SQUARE_TRANSITION} (an adaptation of Davies et al., 2022): "
+                f"{len(chi_paths)} distinct paths moved from chi-square uniformity rejected (p ≤ 0.01) to not rejected "
+                f"(p > 0.01) in folder-monitor evidence, {both} of them also meeting the Shannon condition; each path counts once. "
+                f"{chi['folder_observations'] - chi['comparable']} of {chi['folder_observations']} folder observations had no "
+                "comparable chi-square measurement and are scored from Shannon evidence alone. Short reads give no credit. "
+                "A path-associated transition does not prove that the same physical file was rewritten, and "
+                "uniform-like content can be legitimate (compression, authorized encryption).")
+            entropy_available = entropy_available or chi["comparable"] > 0
+            experimental[RULE_CHI_SQUARE_TRANSITION] = {
+                "shannon_paths": rise_count, "chi_square_paths": len(chi_paths), "both": both,
+                "shannon_only": rise_count - both, "chi_square_only": len(chi_paths) - both, "qualifying_paths": total,
+                **chi}
+            if chi["folder_observations"] and not chi["with_evidence"]:
+                experimental_missing.append(
+                    f"Rule {RULE_CHI_SQUARE_TRANSITION} is selected, but no folder observation in this window carries "
+                    "chi-square evidence (collection may be off); entropy is scored from Shannon evidence alone. "
+                    "Missing chi-square evidence is unknown, not benign.")
+            elif chi["folder_observations"] > chi["comparable"]:
+                reasons = "; ".join(f"{name}: {count}" for name, count in sorted(chi["unavailable"].items()))
+                experimental_missing.append(
+                    f"Comparable chi-square evidence is unavailable for {chi['folder_observations'] - chi['comparable']} "
+                    f"of {chi['folder_observations']} folder observations ({reasons}); those are scored from Shannon "
+                    "evidence alone.")
+        entropy = self._signal("entropy", "Entropy change", entropy_value, entropy_fraction, entropy_text, entropy_available)
         operation_counts = Counter(event.operation.casefold() for event in events)
         transitions = Counter(f"{a.operation.casefold()} → {b.operation.casefold()}" for a, b in zip(events, events[1:]))
         changing = {name: count for name, count in operation_counts.items() if name in {"modified", "write", "written", "moved", "renamed", "deleted"}}
         repeated_operation, repeats = max(changing.items(), key=lambda item: item[1], default=("changes", 0))
         rename_count = len({part[0] for event, part in zip(events, paths) if event.operation.casefold() in {"moved", "renamed"} and part[2] in self.SUSPICIOUS_SUFFIXES})
-        pattern = self._signal("operations", "Repeated operations", f"{repeats} repeated {repeated_operation}",
-            1.0 if repeats >= 6 else .5 if repeats >= 3 else 0,
-            f"Observed operation counts: {dict(operation_counts)}. {len(transitions)} adjacent transition types were measured; "
+        operations_value = f"{repeats} repeated {repeated_operation}"
+        operations_fraction = 1.0 if repeats >= 6 else .5 if repeats >= 3 else 0
+        operations_text = (f"Observed operation counts: {dict(operation_counts)}. {len(transitions)} adjacent transition types were measured; "
             "no fixed Read → Write → Rename sequence is required. "
             f"{rename_count} paths ended in demonstration watch-list suffixes; this adds no separate points. "
             "Adjacency in a collected stream is not proof of a causal sequence.")
+        if self.config.uses_rule(RULE_RELATED_PATHS):
+            related = _related_paths(events, paths, self.window_seconds)
+            related_count = len(related.pop("paths"))
+            related_fraction = 1.0 if related_count >= 6 else .5 if related_count >= 3 else 0
+            original_fraction = operations_fraction
+            operations_fraction = max(original_fraction, related_fraction)
+            operations_value = f"{repeats} repeated {repeated_operation}; {related_count} related paths"
+            operations_text += (
+                f" Experimental rule {RULE_RELATED_PATHS}: {related_count} distinct paths had a current change corroborated "
+                "by an earlier modification or move of the same path (for a move onto a previously observed path, of its "
+                "source) inside this window. The greater of the original and related-path fractions is used; they are "
+                "not added. Saving, synchronisation, backups and bulk file management also produce related operations; "
+                "they do not prove encryption or a single writer.")
+            experimental[RULE_RELATED_PATHS] = {
+                "original_repeats": repeats, "original_fraction": original_fraction, "related_paths": related_count,
+                "related_fraction": related_fraction, "applied_fraction": operations_fraction, **related}
+            if related["candidates"] and not related["with_evidence"]:
+                experimental_missing.append(
+                    f"Rule {RULE_RELATED_PATHS} is selected, but no folder change observation in this window carries "
+                    "operation-correlation evidence; the original repeated-operation count is used.")
+        pattern = self._signal("operations", "Repeated operations", operations_value, operations_fraction, operations_text)
         spread = self._signal("spread", "Directory spread", f"{modified_dirs} modified-file directories",
             1.0 if modified_dirs >= 3 else .5 if modified_dirs == 2 else 0,
             f"Modification observations span {modified_dirs} distinct immediate parent directories. "
@@ -457,15 +660,20 @@ class RiskEngine:
                 missing.extend(f"Process metadata collection: {message}" for message in metadata_errors if isinstance(message, str))
         missing.append("Digital signature validation is not implemented.")
         missing.append("The folder collector does not observe read calls or exact per-process writes; notification completeness is not guaranteed." if newest.source == "folder" else "Lab telemetry is cooperative simulation instrumentation, not an independent Windows process-attribution collector.")
+        missing.extend(experimental_missing)
         signals = [frequency, entropy, pattern, spread, process_signal]
         score = sum(signal.points for signal in signals)
         contributing = sum(signal.points > 0 for signal in signals)
         level = "High" if score >= self.config.high_threshold else "Uncertain" if score >= self.config.uncertain_threshold else "Low"
-        eligible = attributed and level == "High" and contributing >= 3
+        # Experimental policies are for alert-only evaluation: never eligible.
+        eligible = attributed and level == "High" and contributing >= 3 and not self.config.experimental_rules
         if not attributed:
             reason = "Alert-only: reliable writer attribution is unavailable. No process action is authorized."
         elif level != "High":
             reason = ("Continue monitoring" if level == "Low" else "Gather more evidence and reassess") + "; the high-risk threshold has not been met."
+        elif self.config.experimental_rules:
+            reason = ("Alert-only: experimental scoring rules are enabled; experimental policies cannot authorize "
+                      "any process action.")
         elif contributing < 3:
             reason = "Alert only: fewer than three indicator families contribute; a high score alone cannot authorize containment."
         else:
@@ -477,6 +685,8 @@ class RiskEngine:
                     "entropy_comparable_count": len(comparable), "entropy_rise_files": rise_count,
                     "modified_directories": modified_dirs, "rename_suffix_files": rename_count,
                     "process_context": context if attributed else {}, "contributing_families": contributing}
+        if experimental:
+            features["experimental_rules"] = experimental
         return Assessment(key, score, level, signals, len(events), len({path[0] for path in paths}), modified_dirs,
             newest.process_name if attributed else "Unattributed file activity", newest.pid if attributed else None,
             events[0].timestamp, newest.timestamp, eligible, features, missing,

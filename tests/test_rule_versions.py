@@ -92,11 +92,14 @@ def test_invalid_rule_fields_are_refused(bad):
         RiskConfig.from_dict({**LEGACY, **bad})
 
 
-def test_registry_lists_both_versions_and_no_implemented_rules_yet():
+def test_registry_lists_both_versions_and_exactly_the_implemented_rules():
     assert set(RULE_VERSIONS) == {"m3-v1", "m3b-v2"}
-    # Step 0 implements no detection change. Adding a rule must update this test.
-    assert dict(EXPERIMENTAL_RULES) == {}
+    # Step 0 registered no rule; M3B Step 3B registered exactly these two.
+    # Adding a rule must update this test.
+    assert set(EXPERIMENTAL_RULES) == {"entropy-chi-square-transition-v1", "operations-related-paths-v1"}
     assert not RiskConfig().uses_rule("anything") and not V2.uses_rule("anything")
+    for name in EXPERIMENTAL_RULES:
+        assert not RiskConfig().uses_rule(name) and not V2.uses_rule(name)  # never on by default
 
 
 def test_rule_switches_are_opt_in_canonical_and_limited_to_m3b_v2(monkeypatch):
