@@ -454,14 +454,32 @@ def _instrumented(run, root):
             if name == "read":
                 calls.append(("read", args[1]))
             elif name in {"open", "stat", "lstat"} and not isinstance(args[0], int):
-                calls.append((name, label(args[0])))
+                # A direct os.open is "os.open"; the logical sampling open is recorded below as "open".
+                calls.append(("os.open" if name == "open" else name, label(args[0])))
             else:
                 calls.append((name,))
             return real[name](*args, **kwargs)
         return call
-    with mock.patch.multiple("ciphersentry.monitor.os", **{name: wrap(name) for name in real}):
+    with mock.patch.multiple("ciphersentry.monitor.os", **{name: wrap(name) for name in real}), \
+            mock.patch.multiple("ciphersentry.monitor", **_logical_open_patches(calls, label)):
         run()
     return calls
+
+
+def _logical_open_patches(calls, label):
+    """Record the monitor's sampling opener (os.open on POSIX, CreateFileW on Windows) as one logical "open",
+    and on Windows its handle-based path check as a "final_path" metadata query."""
+    import ciphersentry.monitor as monitor_module
+    opener = monitor_module._open_sample_descriptor
+
+    def logical_open(path):
+        calls.append(("open", label(path)))
+        return opener(path)
+    patches = {"_open_sample_descriptor": logical_open}
+    if hasattr(monitor_module, "_final_path_of_descriptor"):
+        final_path = monitor_module._final_path_of_descriptor
+        patches["_final_path_of_descriptor"] = lambda descriptor: calls.append(("final_path",)) or final_path(descriptor)
+    return patches
 
 
 @pytest.mark.parametrize("blocks", [True, False], ids=["blocks-on", "blocks-off"])

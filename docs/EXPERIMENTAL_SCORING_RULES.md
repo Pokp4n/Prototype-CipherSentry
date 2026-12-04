@@ -240,12 +240,12 @@ Policy B roughly doubles scoring cost. Peak traced memory for a 1,000-event sequ
 - **Partial overwrites and replace-by-creation** remain blind spots under both rules (S07, S06).
 - **Related-path credit is mostly redundant** with the original operation count; see the material limitation above.
 - **Scoring cost:** about 2 ms per assessment at 1,000 events, on the GUI thread.
-- **Pre-existing `WinError 32`:** the Windows sampling/delete conflict is unchanged and still blocks final live detection validation. It is a separate correction.
+- **Pre-existing `WinError 32`:** the Windows sampling/delete conflict was unchanged by Step 3B. *Since corrected separately; see [WINDOWS_FILE_SHARING.md](WINDOWS_FILE_SHARING.md). A one-step replace by rename onto a file being sampled can still be refused during the brief open.*
 - **No GUI explanation yet:** the GUI shows the rule text through the existing indicator explanation only; a dedicated explanation is planned for M7.
 
 ## Remaining work before a final policy is selected (Step 3C and later)
 
-1. Resolve the Windows `WinError 32` sampling/delete conflict as its own reviewed change.
+1. Resolve the Windows `WinError 32` sampling/delete conflict as its own reviewed change. *Done ([WINDOWS_FILE_SHARING.md](WINDOWS_FILE_SHARING.md)).*
 2. Evaluate on new held-out workloads, with repeats, including:
    - legitimately compressed and encrypted originals that are already uniform-like;
    - safe-save editors;

@@ -709,7 +709,13 @@ def _fixture_tree(root: Path) -> list[Path]:
 
 
 def _instrumented(run):
-    """Count the monitor's file opens, reads and metadata queries while ``run`` executes."""
+    """Count the monitor's file opens, reads and metadata queries while ``run`` executes.
+
+    A logical open is a call of the monitor's sampling opener (os.open on POSIX, CreateFileW on
+    Windows), recorded as "open". A direct os.open is also recorded, as "os.open", so any extra open
+    still appears. On Windows the handle-based path check is a metadata query, recorded as "final_path".
+    """
+    import ciphersentry.monitor as monitor_module
     calls = []
     real = {name: getattr(os, name) for name in ("open", "read", "fstat", "lstat")}
 
@@ -718,13 +724,24 @@ def _instrumented(run):
             if name == "read":
                 calls.append(("read", args[1]))
             elif name == "open":
-                calls.append(("open", Path(args[0]).name))
+                calls.append(("os.open", Path(args[0]).name))
             else:
                 calls.append((name,))
             return real[name](*args, **kwargs)
         return call
 
-    with mock.patch.multiple("ciphersentry.monitor.os", **{name: wrap(name) for name in real}):
+    opener = monitor_module._open_sample_descriptor
+
+    def logical_open(path):
+        calls.append(("open", Path(path).name))
+        return opener(path)
+
+    patches = {"_open_sample_descriptor": logical_open}
+    if hasattr(monitor_module, "_final_path_of_descriptor"):
+        final_path = monitor_module._final_path_of_descriptor
+        patches["_final_path_of_descriptor"] = lambda descriptor: calls.append(("final_path",)) or final_path(descriptor)
+    with mock.patch.multiple("ciphersentry.monitor.os", **{name: wrap(name) for name in real}), \
+            mock.patch.multiple(monitor_module, **patches):
         run()
     return calls
 

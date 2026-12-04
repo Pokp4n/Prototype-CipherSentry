@@ -130,6 +130,7 @@ This project does not provide general antivirus coverage, ransomware family iden
 - [Labelled evaluation harness and pilot](docs/EVALUATION_HARNESS.md)
 - [Detection-rule versions (m3-v1 baseline, m3b-v2 experimental)](docs/DETECTION_RULE_VERSIONS.md)
 - [Experimental scoring rules (opt-in, alert-only; M3B Step 3B)](docs/EXPERIMENTAL_SCORING_RULES.md)
+- [Windows file sharing while the monitor samples files](docs/WINDOWS_FILE_SHARING.md)
 - [Block-level entropy evidence (recorded, not scored)](docs/BLOCK_ENTROPY_EVIDENCE.md)
 - [Original proposal analysis](docs/PROPOSAL_ANALYSIS.md)
 

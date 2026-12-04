@@ -485,11 +485,25 @@ def _instrumented(run, root):
 
     def wrap(name):
         def call(*args, **kwargs):
-            calls.append((name, label(args[0])) if name in {"open", "stat", "lstat"} and not isinstance(args[0], int)
-                         else (name,))
+            # A direct os.open is "os.open"; the logical sampling open is recorded below as "open".
+            calls.append(("os.open" if name == "open" else name, label(args[0]))
+                         if name in {"open", "stat", "lstat"} and not isinstance(args[0], int) else (name,))
             return real[name](*args, **kwargs)
         return call
-    with mock.patch.multiple("ciphersentry.monitor.os", **{name: wrap(name) for name in real}):
+
+    import ciphersentry.monitor as monitor_module
+    opener = monitor_module._open_sample_descriptor
+
+    def logical_open(path):
+        # The monitor's sampling opener (os.open on POSIX, CreateFileW on Windows): one logical open.
+        calls.append(("open", label(path)))
+        return opener(path)
+    patches = {"_open_sample_descriptor": logical_open}
+    if hasattr(monitor_module, "_final_path_of_descriptor"):   # Windows handle-based path check (metadata)
+        final_path = monitor_module._final_path_of_descriptor
+        patches["_final_path_of_descriptor"] = lambda descriptor: calls.append(("final_path",)) or final_path(descriptor)
+    with mock.patch.multiple("ciphersentry.monitor.os", **{name: wrap(name) for name in real}), \
+            mock.patch.multiple(monitor_module, **patches):
         run()
     return calls
 

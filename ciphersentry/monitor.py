@@ -7,9 +7,11 @@ the first 64 KiB of each file, rather than reading entire user documents.
 
 from __future__ import annotations
 
+import ntpath
 import os
 import queue
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,6 +26,127 @@ from .engine import FileEvent, shannon_entropy
 from .file_header import classify, header_evidence, header_side
 from .operation_correlation import CorrelationTracker
 from .telemetry import WATCHDOG_CAPABILITIES
+
+# --- Opening a file for one bounded, read-only sample ----------------------------
+#
+# POSIX: os.open with O_NOFOLLOW (never follow a final-component symlink) and
+# O_NONBLOCK (a special file swapped in after the type check cannot block).
+#
+# Windows: os.open goes through the C runtime, which opens files with
+# FILE_SHARE_READ | FILE_SHARE_WRITE but without FILE_SHARE_DELETE. While the
+# monitor held its sample open, another application's delete, rename or
+# replace of that file failed (WinError 32 or 5). The file is therefore opened
+# with CreateFileW: read access only, existing files only, and all three share
+# modes, so the monitor does not block compatible operations by other
+# applications. Sharing never overrides other applications: a file they hold
+# without read sharing still cannot be sampled (WinError 32), and the sample is
+# reported as unavailable. The handle is not inheritable (no security
+# attributes). Ownership passes to a C runtime descriptor; from then on only
+# os.close() closes it. os.open on Windows already follows reparse points
+# (there is no O_NOFOLLOW), so FolderMonitor._read_sample additionally checks,
+# on the opened handle, that the file it refers to is the expected path inside
+# the selected folder, before anything is read (one GetFinalPathNameByHandleW
+# metadata query per sample; after a mismatch, one more query distinguishes a
+# file deleted while open).
+_POSIX_SAMPLE_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _GENERIC_READ = 0x80000000
+    _FILE_SHARE_READ_WRITE_DELETE = 0x00000001 | 0x00000002 | 0x00000004
+    _OPEN_EXISTING = 3
+    _FILE_ATTRIBUTE_NORMAL = 0x00000080
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    # A private kernel32 instance, so these signatures cannot affect, or be
+    # affected by, other ctypes users of ctypes.windll.kernel32.
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _CreateFileW = _kernel32.CreateFileW
+    _CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.HANDLE]
+    _CreateFileW.restype = wintypes.HANDLE
+    _CloseHandle = _kernel32.CloseHandle
+    _CloseHandle.argtypes = [wintypes.HANDLE]
+    _CloseHandle.restype = wintypes.BOOL
+    _GetFinalPathNameByHandleW = _kernel32.GetFinalPathNameByHandleW
+    _GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    _GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    _GetFileInformationByHandleEx = _kernel32.GetFileInformationByHandleEx
+    _GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _GetFileInformationByHandleEx.restype = wintypes.BOOL
+    _FILE_STANDARD_INFO_CLASS = 1
+
+    class _FileStandardInfo(ctypes.Structure):
+        _fields_ = [("AllocationSize", ctypes.c_longlong), ("EndOfFile", ctypes.c_longlong),
+                    ("NumberOfLinks", wintypes.DWORD), ("DeletePending", wintypes.BOOLEAN),
+                    ("Directory", wintypes.BOOLEAN)]
+
+    def _windows_error(path: str | None) -> OSError:
+        """OSError for the calling thread's last Windows error (subclass and errno mapped from winerror)."""
+        code = ctypes.get_last_error()
+        return OSError(0, ctypes.FormatError(code), path, code)
+
+    def _open_shared_read(path: str) -> int:
+        if "\0" in path:
+            raise ValueError("embedded null character in path")
+        handle = _CreateFileW(path, _GENERIC_READ, _FILE_SHARE_READ_WRITE_DELETE, None, _OPEN_EXISTING,
+                              _FILE_ATTRIBUTE_NORMAL, None)
+        if handle is None or handle == _INVALID_HANDLE_VALUE:
+            raise _windows_error(path)
+        try:
+            descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_NOINHERIT)
+        except BaseException:
+            # Ownership was not transferred: release the native handle here.
+            _CloseHandle(handle)
+            raise
+        # Ownership transferred: os.close(descriptor) now closes the handle.
+        return descriptor
+
+    def _final_path_of_descriptor(descriptor: int) -> str:
+        """The normalized path of the file an open descriptor refers to (metadata query; no data read)."""
+        handle = msvcrt.get_osfhandle(descriptor)   # borrowed; the descriptor keeps ownership
+        size = 512
+        while True:
+            buffer = ctypes.create_unicode_buffer(size)
+            length = _GetFinalPathNameByHandleW(handle, buffer, size, 0)   # FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+            if length == 0:
+                raise _windows_error(None)
+            if length < size:
+                return _strip_extended_prefix(buffer.value)
+            size = length + 1
+
+    def _delete_pending(descriptor: int) -> bool:
+        """Whether the open file has been deleted (metadata query; used only after a path mismatch).
+
+        Since the open allows delete sharing, another application may delete the file while it is open;
+        NTFS then reports the handle's path under \\$Extend\\$Deleted.
+        """
+        information = _FileStandardInfo()
+        if not _GetFileInformationByHandleEx(msvcrt.get_osfhandle(descriptor), _FILE_STANDARD_INFO_CLASS,
+                                             ctypes.byref(information), ctypes.sizeof(information)):
+            raise _windows_error(None)
+        return bool(information.DeletePending)
+
+
+def _strip_extended_prefix(path: str) -> str:
+    """Convert ``\\\\?\\C:\\x`` to ``C:\\x`` and ``\\\\?\\UNC\\server\\share`` to ``\\\\server\\share``, as ntpath.realpath does."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\"):
+        return path[4:]
+    return path
+
+
+def _open_sample_descriptor(path: Path) -> int:
+    """Open an existing file read-only for one bounded sample.
+
+    Returns a descriptor the caller owns and must close exactly once with os.close().
+    """
+    if sys.platform == "win32":
+        return _open_shared_read(os.fspath(path))
+    return os.open(path, _POSIX_SAMPLE_FLAGS)
 
 
 class _Sample(NamedTuple):
@@ -142,6 +265,7 @@ class FolderMonitor:
         self._baseline_warning_sent = False
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
+        self._resolved_root: str | None = None
         self.correlation_window_seconds = self.CORRELATION_WINDOW_SECONDS
         self._correlation = CorrelationTracker(self.correlation_window_seconds, self.MAX_CORRELATION_PATHS)
 
@@ -222,41 +346,52 @@ class FolderMonitor:
             return None, "deferred_under_load"
         return measure_counts(counts if counts is not None else byte_counts(data), file_size), None
 
-    def _sample(self, path: Path, *, defer_blocks: bool = False, defer_chi: bool = False) -> _Sample | None:
-        if self._safe_path(path) is None:
-            return None
+    def _expected_final_path(self, path: Path) -> str:
+        """Where ``path`` must be found by a handle-based check: the resolved root plus the lexical relative part.
+
+        The root is resolved once per monitor (start() already requires a resolved root; this also covers
+        direct use and 8.3 short names in the root). Comparison is case-insensitive, as on NTFS.
+        """
+        return ntpath.normcase(ntpath.join(self._root_for_handle_checks(), *path.relative_to(self.path).parts))
+
+    def _root_for_handle_checks(self) -> str:
+        if self._resolved_root is None:
+            self._resolved_root = os.fspath(self.path.resolve())
+        return self._resolved_root
+
+    def _inside_root(self, final_path: str) -> bool:
+        """Whether a normalized handle path lies inside the (resolved) selected folder."""
+        root = ntpath.normcase(self._root_for_handle_checks()).rstrip("\\")
+        return final_path == root or final_path.startswith(root + "\\")
+
+    def _read_sample(self, path: Path) -> tuple[os.stat_result, bytes] | None:
+        """Read the metadata and at most MAX_SAMPLE_BYTES of one regular file, then close it.
+
+        Every successful open is matched by exactly one os.close(), before this method returns, so no
+        content calculation runs while the file is open. The file is never written or read twice.
+        """
         descriptor = None
         try:
             # Inspect the type before opening: a FIFO can block an ordinary open.
-            # O_NONBLOCK also closes the race if a special file replaces it.
+            # On POSIX, O_NONBLOCK also closes the race if a special file replaces it.
             if not stat.S_ISREG(path.lstat().st_mode):
                 return None
-            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            descriptor = os.open(path, flags)
+            descriptor = _open_sample_descriptor(path)
             metadata = os.fstat(descriptor)
             if not stat.S_ISREG(metadata.st_mode):
                 return None
-            data = os.read(descriptor, self.MAX_SAMPLE_BYTES)
-            # Header label from the bytes already read (no further I/O), taken
-            # whether or not block measurement is deferred below.
-            header, examined = classify(data, metadata.st_size) if self.COLLECT_FILE_HEADER else (None, None)
-            counts = None
-            if not self.COLLECT_BLOCK_ENTROPY:
-                whole, blocks, blocks_missing = shannon_entropy(data), None, "not_measured"
-            elif defer_blocks:
-                # Same 64 KiB sample and original whole-sample calculation; only
-                # the extra block measurement is skipped, and that is recorded.
-                whole, blocks, blocks_missing = shannon_entropy(data), None, "deferred_under_load"
-            else:
-                # One pass over the bytes already read (the file is not reread). The
-                # whole-sample value is bit-identical to shannon_entropy(data).
-                whole, blocks, counts = measure_sample_with_counts(data, metadata.st_size)
-                blocks_missing = None
-            # Chi-square from the same bytes, reusing the block pass's counts when
-            # it ran (no further I/O).
-            chi, chi_missing = self._chi_side(data, counts, metadata.st_size, defer_chi)
-            return _Sample(whole, metadata.st_size, metadata.st_mtime_ns, blocks, blocks_missing, header, examined,
-                           chi, chi_missing)
+            if sys.platform == "win32":
+                final_path = ntpath.normcase(_final_path_of_descriptor(descriptor))
+                if final_path != self._expected_final_path(path):
+                    # The handle does not refer to the file at this path, so nothing is read. A file deleted
+                    # or renamed within the folder while open is ordinary activity, treated like a file that
+                    # disappeared (no report; a rename produces its own event). A file outside the selected
+                    # folder (reached through a symbolic link or junction, or moved out) is reported.
+                    if not _delete_pending(descriptor) and not self._inside_root(final_path):
+                        self._report(f"Could not sample {path.name}: the opened file is outside the selected "
+                                     "folder (redirected by a link or moved out while sampling); it was not read")
+                    return None
+            return metadata, os.read(descriptor, self.MAX_SAMPLE_BYTES)
         except (FileNotFoundError, IsADirectoryError):
             return None
         except OSError as error:
@@ -265,6 +400,36 @@ class FolderMonitor:
         finally:
             if descriptor is not None:
                 os.close(descriptor)
+
+    def _sample(self, path: Path, *, defer_blocks: bool = False, defer_chi: bool = False) -> _Sample | None:
+        candidate = self._safe_path(path)   # absolute, lexically inside the root, no symlinked component
+        if candidate is None:
+            return None
+        read = self._read_sample(candidate)
+        if read is None:
+            return None
+        # The file is closed. Everything below uses only the bytes already read.
+        metadata, data = read
+        # Header label from the bytes already read (no further I/O), taken
+        # whether or not block measurement is deferred below.
+        header, examined = classify(data, metadata.st_size) if self.COLLECT_FILE_HEADER else (None, None)
+        counts = None
+        if not self.COLLECT_BLOCK_ENTROPY:
+            whole, blocks, blocks_missing = shannon_entropy(data), None, "not_measured"
+        elif defer_blocks:
+            # Same 64 KiB sample and original whole-sample calculation; only
+            # the extra block measurement is skipped, and that is recorded.
+            whole, blocks, blocks_missing = shannon_entropy(data), None, "deferred_under_load"
+        else:
+            # One pass over the bytes already read (the file is not reread). The
+            # whole-sample value is bit-identical to shannon_entropy(data).
+            whole, blocks, counts = measure_sample_with_counts(data, metadata.st_size)
+            blocks_missing = None
+        # Chi-square from the same bytes, reusing the block pass's counts when
+        # it ran (no further I/O).
+        chi, chi_missing = self._chi_side(data, counts, metadata.st_size, defer_chi)
+        return _Sample(whole, metadata.st_size, metadata.st_mtime_ns, blocks, blocks_missing, header, examined,
+                       chi, chi_missing)
 
     def _block_evidence(self, before: _Sample | None, after: _Sample | None, operation: str):
         """Block evidence for one event, or None when collection is switched off."""
