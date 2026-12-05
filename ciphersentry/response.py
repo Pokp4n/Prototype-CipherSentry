@@ -81,6 +81,12 @@ def evaluate_response(
     if assessment.level != "High":
         return ResponseDecision("alert_only", False, "Unsupported risk classification; no process action is permitted.", checks)
 
+    config = getattr(assessment, "config", None)
+    if isinstance(config, dict) and config.get("experimental_rules"):
+        # M3B Step 3B: experimental scoring rules are for alert-only evaluation and
+        # never authorize a process action, whatever the response mode.
+        return ResponseDecision("alert_only", False, "Alert-only: this assessment used experimental scoring rules; "
+                                "experimental policies cannot authorize any process action.", checks)
     if mode != "simulation":
         reason = "Alert-only policy: high-risk ransomware-like file activity was observed; automatic containment is disabled."
         if mode != "alert_only":

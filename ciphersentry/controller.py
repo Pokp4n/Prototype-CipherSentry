@@ -1,7 +1,7 @@
 """Qt coordination boundary: worker threads emit data; the GUI owns state and SQLite."""
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import replace
 import json
 import math
@@ -16,12 +16,96 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from .containment import ManagedContainment
 from .process_identity import OwnedProcessLaunch
-from .engine import Assessment, FileEvent, RiskConfig, RiskEngine
+from .engine import (
+    RULE_CHI_SQUARE_TRANSITION, RULE_RELATED_PATHS, Assessment, FileEvent, RiskConfig, RiskEngine,
+)
+from .etw_correlation import ATTRIBUTION_STATUSES, MAX_REFS_REPORTED, FolderWriteCorrelation
+from .etw_process_context import validate_context
+from .etw_sidecar import CollectorReadiness, collector_readiness
+from .etw_watchdog_probe import CandidateMatch
+from .etw_stream import FINAL_STATES as ETW_FINAL_STATES
 from .attribution import collect_process_context
 from .monitor import FolderMonitor
 from .response import evaluate_response
 from .storage import EventStore
 from .telemetry import WATCHDOG_CAPABILITIES
+
+
+# Supplementary content evidence that only the folder monitor produces, from the
+# bytes it sampled itself. Worker telemetry is self-reported by the lab child, so
+# a non-null value is refused even when it is well formed (M3B Step 3A closed the
+# block-entropy gap; chi-square is refused from the start).
+_MONITOR_ONLY_EVIDENCE = (
+    ("block_entropy", "block-entropy"),
+    ("file_header", "file-header"),
+    ("operation_correlation", "operation-correlation"),
+    ("chi_square", "chi-square"),
+)
+
+
+# ETW candidate audit vocabulary (M5). Anything else is refused, not repaired.
+_ETW_PROVENANCE = frozenset({
+    "collector_reported_live", "synthetic_self_test", "historical_replay", "test_fixture",
+    "legacy_schema1_unframed", "unknown", "unspecified",
+})
+_ETW_KERNEL_LOSS = frozenset({
+    "unknown", "unknown_until_session_end", "reported_zero", "reported_nonzero", "unavailable",
+    "not_applicable", "unavailable_legacy_schema",
+})
+_ETW_SESSION_STATES = frozenset({"awaiting_start", "active", "legacy_schema1_unframed"}) | ETW_FINAL_STATES
+_ETW_STATUS_KEYS = frozenset({
+    "state", "provenance", "session_id", "schema", "collector_version", "mode", "duration_seconds",
+    "writes_received", "writes_in_root", "last_seq", "sequence_gaps", "queue_dropped", "events_lost",
+    "events_lost_source", "kernel_loss_status", "unnamed_write_callbacks", "out_of_scope_write_callbacks",
+    "name_cache_resets", "collector_status", "known_gaps", "reason",
+})
+_MAX_EVENT_LINKS = 4096
+
+
+def _evidence_completeness(known_gaps: tuple, stream_state: str | None) -> str:
+    """Completeness label at the moment a candidate is recorded (never upgraded later)."""
+    if known_gaps:
+        return "degraded"
+    if stream_state == "completed":
+        return "no_known_gaps"
+    return "unknown_until_stream_end" if stream_state is not None else "unknown"
+
+
+def _short_label(value, limit: int = 48) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit and value.replace("_", "").isalnum()
+
+
+def _worker_event_fields(value) -> dict:
+    """Check a lab worker's event object before it becomes a FileEvent.
+
+    Worker events are reported by the cooperative lab child, not observed by the
+    folder monitor, so they may not carry folder-monitor block-entropy,
+    file-header, operation-correlation or chi-square evidence. A missing or null
+    field is a normal worker message (dataclass serialization adds it as null).
+    Raising ValueError routes a violation through the invalid-worker-response
+    path. Validating an evidence object would not establish where it came from,
+    so validity is not a reason to accept it.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("Worker event must be an object")
+    for field_name, label in _MONITOR_ONLY_EVIDENCE:
+        if value.get(field_name) is not None:
+            raise ValueError(f"Worker events cannot carry folder-monitor {label} evidence")
+    return value
+
+
+def _required_collection(config: RiskConfig) -> dict[str, str]:
+    """Monitor collection switches that the selected experimental rules read (M3B Step 3B).
+
+    Default policies (m3-v1, or m3b-v2 without these rules) need none, so
+    default monitoring is unchanged.
+    """
+    required = {}
+    if config.uses_rule(RULE_CHI_SQUARE_TRANSITION):
+        required["COLLECT_CHI_SQUARE"] = "chi-square"
+    if config.uses_rule(RULE_RELATED_PATHS):
+        required["COLLECT_OPERATION_CORRELATION"] = "operation-correlation"
+    return required
 
 
 class Controller(QObject):
@@ -34,8 +118,12 @@ class Controller(QObject):
     _folder_event = Signal(object)
     _monitor_ready = Signal(object)
     _monitor_error = Signal(str)
+    _etw_candidate = Signal(object)
+    etw_candidate_recorded = Signal(object)
+    _etw_session_status = Signal(object)
+    etw_session_changed = Signal(object)
 
-    def __init__(self, data_dir: Path, parent=None, *, monitor_factory=None):
+    def __init__(self, data_dir: Path, parent=None, *, monitor_factory=None, etw_readiness_provider=None):
         super().__init__(parent)
         self.data_dir = data_dir.expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -49,10 +137,26 @@ class Controller(QObject):
         self.monitor_factory = monitor_factory or FolderMonitor
         self.monitor_capabilities = getattr(self.monitor_factory, "capabilities", WATCHDOG_CAPABILITIES).to_dict()
         self._alert_levels: dict[str, str] = {}
+        self.etw_candidate_count = 0
+        self.etw_latest_candidate: dict | None = None
+        # M5: ETW evidence is bound to the monitoring session that produced it.
+        self.etw_session: dict | None = None
+        self.etw_stale_ignored = 0
+        self.etw_invalid_ignored = 0
+        # Bounded link from (session, folder observation) to its stored event row.
+        self._event_rows: OrderedDict[tuple, int] = OrderedDict()
+        self.event_links_evicted = 0
+        # Read-only file check, done once: the collector is never started here.
+        self.etw_readiness: CollectorReadiness = (etw_readiness_provider or collector_readiness)()
         self._responses: dict[str, dict] = {}
         self.containment = ManagedContainment()
         self.monitor: FolderMonitor | None = None
         self.monitor_starting = False
+        # Each monitoring session gets a token; queued events carrying an older
+        # token (e.g. delivered after Stop, or after Stop then Start) are ignored.
+        self._monitor_session = 0
+        self.stale_events_ignored = 0
+        self.late_observations = 0
         self.folder: Path | None = None
         self.assessment: Assessment | None = None
         self.recent = deque(maxlen=400)
@@ -80,6 +184,8 @@ class Controller(QObject):
         self._folder_event.connect(self._on_folder_event)
         self._monitor_ready.connect(self._on_monitor_ready)
         self._monitor_error.connect(self._on_monitor_warning)
+        self._etw_candidate.connect(self._record_etw_candidate)
+        self._etw_session_status.connect(self._record_etw_session_status)
         self.error.connect(self._record_error)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -95,6 +201,11 @@ class Controller(QObject):
     @property
     def monitoring(self) -> bool:
         return self.monitor is not None and self.monitor.running
+
+    @property
+    def monitor_session(self) -> int:
+        """Token of the current (or most recently started) monitoring session."""
+        return self._monitor_session
 
     @property
     def lab_active(self) -> bool:
@@ -125,8 +236,25 @@ class Controller(QObject):
         if type(auto_contain) is not bool:
             raise ValueError("Simulation opt-in must be a boolean.")
         values = dict(risk_config if risk_config is not None else self.settings["risk_config"])
+        # The policy form has no rule-version controls. Keep the current
+        # detection-rule version unless the caller sets it explicitly, so a
+        # weight or threshold edit never silently changes the rule set.
+        for name in ("rules_version", "experimental_rules"):
+            if name not in values and name in self.settings["risk_config"]:
+                values[name] = self.settings["risk_config"][name]
         values["high_threshold"] = threshold
         config = RiskConfig.from_dict(values)
+        # Evidence collection is fixed for a monitoring session (M3B Step 3B). A
+        # rule whose evidence the running monitor is not collecting would be scored
+        # without it, so it is refused until monitoring is restarted.
+        running = self.monitor if self.monitor is not None else self._pending_monitor
+        if running is not None:
+            lacking = [label for attribute, label in _required_collection(config).items()
+                       if hasattr(running, attribute) and getattr(running, attribute) is not True]
+            if lacking:
+                raise ValueError(f"Stop monitoring before selecting this experimental rule: {', '.join(lacking)} "
+                                 "evidence is not being collected in the current session. Save the policy, then "
+                                 "start monitoring again.")
         settings = {"schema_version": 2, "threshold": config.high_threshold,
                     "auto_contain": bool(auto_contain), "response_mode": "simulation" if auto_contain else "alert_only",
                     "risk_config": config.to_dict()}
@@ -151,9 +279,33 @@ class Controller(QObject):
 
     @property
     def monitor_health(self) -> dict:
+        monitor = self.monitor
         return {"running": self.monitoring,
-                "baseline_count": self.monitor.baseline_count if self.monitor else 0,
-                "dropped_events": self.monitor.dropped_events if self.monitor else 0}
+                "baseline_count": monitor.baseline_count if monitor else 0,
+                "dropped_events": monitor.dropped_events if monitor else 0,
+                "pending": getattr(monitor, "pending_count", 0) if monitor else 0,
+                "max_lag_seconds": getattr(monitor, "max_lag_seconds", 0.0) if monitor else 0.0,
+                # Observations whose block-entropy evidence was deferred under load (evidence only).
+                "block_entropy_deferred": getattr(monitor, "block_deferred_count", 0) if monitor else 0,
+                # In-window operation-correlation records removed by its capacity limit (evidence only).
+                "correlation_evicted": getattr(monitor, "correlation_evicted_count", 0) if monitor else 0,
+                # Observations whose chi-square evidence was deferred under load (evidence only).
+                "chi_square_deferred": getattr(monitor, "chi_square_deferred_count", 0) if monitor else 0,
+                "late_observations": self.late_observations,
+                "stale_events_ignored": self.stale_events_ignored}
+
+    @property
+    def etw_status(self) -> dict:
+        """ETW readiness, independent of folder monitoring. Never scored."""
+        readiness = self.etw_readiness
+        return {"file_state": readiness.file_state,
+                "detail": readiness.detail,
+                "collection_started_by_app": readiness.collection_started,
+                "attribution_verified": readiness.attribution_verified,
+                "candidate_records": self.etw_candidate_count,
+                "session": dict(self.etw_session) if self.etw_session else None,
+                "stale_evidence_ignored": self.etw_stale_ignored,
+                "invalid_evidence_ignored": self.etw_invalid_ignored}
 
     def acknowledge_alert(self, alert_id: int) -> None:
         if self.store.acknowledge_alert(alert_id):
@@ -178,8 +330,32 @@ class Controller(QObject):
             return
         self.monitor_starting = True
         self.changed.emit()
+        self._monitor_session += 1
+        session = self._monitor_session
+        emit = self._folder_event.emit
+        # A new monitoring session never inherits an earlier ETW collector session.
+        self.etw_session = None
+
+        def deliver(event: FileEvent) -> None:
+            emit((session, event))
+
         # Construct on the GUI thread so close() can cancel even during baseline.
-        monitor = self.monitor_factory(self.folder, self._folder_event.emit, self._monitor_error.emit)
+        monitor = self.monitor_factory(self.folder, deliver, self._monitor_error.emit)
+        if hasattr(monitor, "correlation_window_seconds"):
+            # Operation-correlation evidence uses the engine's evidence window as its horizon.
+            monitor.correlation_window_seconds = self.engine.window_seconds
+        # Collect the evidence that the selected experimental rules read, for this
+        # session's monitor only; the class defaults (chi-square off) are unchanged.
+        enabled = []
+        for attribute, label in _required_collection(self.engine.config).items():
+            if hasattr(monitor, attribute) and getattr(monitor, attribute) is not True:
+                setattr(monitor, attribute, True)
+                enabled.append(label)
+        if enabled:
+            self.store.record_action(
+                "experimental_evidence_collection",
+                f"{', '.join(enabled)} evidence collection enabled for this monitoring session because the selected "
+                f"policy uses experimental rules {', '.join(self.engine.config.experimental_rules)}.")
         self._pending_monitor = monitor
 
         def prepare() -> None:
@@ -219,17 +395,243 @@ class Controller(QObject):
 
     def stop_monitor(self) -> None:
         if self.monitor is not None:
+            # Invalidate events already queued on the Qt loop by this session.
+            self._monitor_session += 1
             self.monitor.stop()
             self.monitor = None
             self.store.record_action("monitor_stopped", "Folder monitoring stopped by user")
+            if self.etw_session and self.etw_session.get("state") not in ETW_FINAL_STATES:
+                self.etw_session = {**self.etw_session, "reason": "Monitoring stopped before the ETW stream ended"}
+                self.store.record_action("etw_session_status", json.dumps(
+                    {"kind": "etw_session_status", "event": "detached_by_monitor_stop", **self.etw_session},
+                    ensure_ascii=False))
         self.changed.emit()
 
-    def _on_folder_event(self, event: FileEvent) -> None:
-        if not self._closed:
-            self._ingest(event)
+    # Stage 5.5G.2 / M5: unverified ETW evidence audit hook
+    def submit_etw_candidate(self, candidate: CandidateMatch) -> None:
+        """Queue candidate evidence on the controller's Qt thread (any thread may call).
 
-    def _ingest(self, event: FileEvent) -> None:
+        The candidate must carry the monitoring-session token it was produced
+        for (``candidate.monitor_session``); evidence from a stopped or replaced
+        session is counted and ignored. This method does not ingest ETW events
+        into RiskEngine or control processes.
+        """
+        self._etw_candidate.emit(candidate)
+
+    def submit_etw_session_status(self, monitor_session: int, status: dict) -> None:
+        """Queue an ETW stream integrity snapshot (any thread may call)."""
+        self._etw_session_status.emit((monitor_session, status))
+
+    def _etw_session_bound(self, monitor_session) -> bool:
+        return (not self._closed and type(monitor_session) is int
+                and monitor_session == self._monitor_session and self.monitor is not None
+                and self.folder is not None)
+
+    def _record_etw_session_status(self, payload) -> None:
+        """Persist ETW stream lifecycle/integrity transitions (never scored)."""
+        if self._closed:
+            return
+        try:
+            monitor_session, status = payload
+        except (TypeError, ValueError):
+            self.etw_invalid_ignored += 1
+            return
+        if not self._etw_session_bound(monitor_session):
+            self.etw_stale_ignored += 1
+            return
+        try:
+            if not isinstance(status, dict) or not set(status) <= _ETW_STATUS_KEYS:
+                raise ValueError("unexpected status fields")
+            if status.get("state") not in _ETW_SESSION_STATES or status.get("provenance") not in _ETW_PROVENANCE:
+                raise ValueError("unknown state or provenance")
+            if status.get("kernel_loss_status") not in _ETW_KERNEL_LOSS:
+                raise ValueError("unknown kernel loss status")
+            encoded = json.dumps(status, ensure_ascii=False, allow_nan=False)
+            if len(encoded) > 4096:
+                raise ValueError("status too large")
+        except (TypeError, ValueError):
+            self.etw_invalid_ignored += 1
+            return
+        previous = self.etw_session
+        if previous and previous.get("session_id") and status.get("session_id") not in {None, previous["session_id"]}:
+            # One collector session per monitoring session; a second one is refused.
+            self.etw_stale_ignored += 1
+            return
+        self.etw_session = dict(status)
+        if previous is None or previous.get("state") != status.get("state"):
+            self.store.record_action("etw_session_status", json.dumps(
+                {"kind": "etw_session_status", "event": "state_changed", "monitor_session": monitor_session,
+                 **status}, ensure_ascii=False))
+        self.etw_session_changed.emit(dict(status))
+        self.changed.emit()
+
+    def _record_etw_candidate(self, candidate: CandidateMatch) -> None:
+        """Persist bounded, read-only correlation evidence as an audit action.
+
+        Candidate PIDs are NEVER promoted to verified writer identity. Audit
+        records are separate from scored FileEvents and containment decisions.
+        """
+        if self._closed:
+            return
+        if not isinstance(candidate, CandidateMatch) or not isinstance(candidate.evidence, FolderWriteCorrelation):
+            self.etw_invalid_ignored += 1
+            return
+        if not self._etw_session_bound(candidate.monitor_session):
+            self.etw_stale_ignored += 1
+            return
+        registered = self.etw_session.get("session_id") if self.etw_session else None
+        if candidate.etw_session_id != registered:
+            # Not produced by the collector session registered for this monitoring session.
+            self.etw_stale_ignored += 1
+            return
+        payload = self._validated_candidate_payload(candidate)
+        if payload is None:
+            self.etw_invalid_ignored += 1
+            return
+        self.store.record_action("etw_candidate_observation", json.dumps(payload, ensure_ascii=False))
+        self.etw_candidate_count += 1
+        self.etw_latest_candidate = payload
+        self.etw_candidate_recorded.emit(payload)
+        self.changed.emit()
+
+    def _validated_candidate_payload(self, candidate: CandidateMatch) -> dict | None:
+        evidence = candidate.evidence
+        if (candidate.path != evidence.path or candidate.operation != evidence.operation
+                or candidate.operation not in {"created", "modified"}
+                or evidence.verified_writer_pid is not None
+                or evidence.containment_authorized is not False):
+            return None
+        try:
+            path = Path(candidate.path)
+            if not path.is_absolute() or not path.resolve(strict=False).is_relative_to(self.folder.resolve()):
+                return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+        pids = evidence.unverified_event_pids
+        count = evidence.matched_write_count
+        if (type(count) is not int or not 0 <= count <= 100_000
+                or type(evidence.system_pid4_writes) is not int
+                or not 0 <= evidence.system_pid4_writes <= count
+                or type(evidence.reader_prior_key_candidates) is not int
+                or not 0 <= evidence.reader_prior_key_candidates <= count
+                or type(evidence.shared_write_count) is not int
+                or not 0 <= evidence.shared_write_count <= count
+                or type(evidence.unknown_pid_writes) is not int
+                or not 0 <= evidence.unknown_pid_writes <= count
+                or not isinstance(pids, tuple) or len(pids) > 128
+                or any(type(pid) is not int or not 4 < pid <= 0xFFFFFFFF for pid in pids)
+                or evidence.status not in ATTRIBUTION_STATUSES
+                or (evidence.status == "no_write_evidence") != (count == 0)
+                or (evidence.status == "single_unverified_pid") != (len(pids) == 1)
+                or (evidence.status == "multiple_unverified_pids") != (len(pids) > 1)
+                or not isinstance(evidence.etw_refs, tuple) or len(evidence.etw_refs) > MAX_REFS_REPORTED
+                or any(type(ref) is not int or ref < 1 for ref in evidence.etw_refs)
+                or type(evidence.etw_refs_truncated) is not bool
+                or not isinstance(evidence.candidate_process_context, tuple)
+                or len(evidence.candidate_process_context) > len(pids)):
+            return None
+        if (candidate.provenance not in _ETW_PROVENANCE
+                or candidate.kernel_loss_status not in _ETW_KERNEL_LOSS
+                or not isinstance(candidate.known_gaps, tuple) or len(candidate.known_gaps) > 16
+                or any(not _short_label(gap) for gap in candidate.known_gaps)
+                or (candidate.stream_state is not None and candidate.stream_state not in _ETW_SESSION_STATES)
+                or (candidate.folder_ref is not None and (type(candidate.folder_ref) is not int or candidate.folder_ref < 1))
+                or (candidate.folder_timestamp is not None and (
+                    isinstance(candidate.folder_timestamp, bool)
+                    or not isinstance(candidate.folder_timestamp, (int, float))
+                    or not math.isfinite(candidate.folder_timestamp)))):
+            return None
+        try:
+            contexts = [validate_context(item, pids) for item in evidence.candidate_process_context]
+        except ValueError:
+            return None
+        event_id = None
+        if candidate.folder_timestamp is not None:
+            event_id = self._event_rows.get((candidate.monitor_session, candidate.folder_timestamp,
+                                             candidate.path, candidate.operation))
+        return {
+            "schema": 2,
+            "kind": "etw_watchdog_candidate",
+            "path": candidate.path,
+            "operation": candidate.operation,
+            "monitor_session": candidate.monitor_session,
+            "etw_session_id": candidate.etw_session_id,
+            "provenance": candidate.provenance,
+            "folder_ref": candidate.folder_ref,
+            # Row id of the exact stored folder observation, when still linked.
+            "folder_event_id": event_id,
+            "matched_write_count": count,
+            "unverified_event_pids": list(pids),
+            "system_pid4_writes": evidence.system_pid4_writes,
+            "unknown_pid_writes": evidence.unknown_pid_writes,
+            "reader_prior_key_candidates": evidence.reader_prior_key_candidates,
+            "shared_write_count": evidence.shared_write_count,
+            "etw_refs": list(evidence.etw_refs),
+            "etw_refs_truncated": evidence.etw_refs_truncated,
+            "status": evidence.status,
+            # Telemetry health is reported separately from attribution status:
+            # an apparently complete capture still proves no writer.
+            "stream_state": candidate.stream_state,
+            "known_gaps": list(candidate.known_gaps),
+            # A candidate resolved before the trailer cannot claim completeness;
+            # later loss or failure is recorded in the etw_session_status audit.
+            "evidence_completeness": _evidence_completeness(candidate.known_gaps, candidate.stream_state),
+            "kernel_loss_status": candidate.kernel_loss_status,
+            "candidate_process_context": contexts,
+            "verified_writer_pid": None,
+            "containment_authorized": False,
+            "risk_scored": False,
+        }
+
+    def _remember_event_row(self, session: int, event: FileEvent, row_id: int | None) -> None:
+        if row_id is None or event.source != "folder":
+            return
+        self._event_rows[(session, event.timestamp, event.path, event.operation)] = row_id
+        while len(self._event_rows) > _MAX_EVENT_LINKS:
+            self._event_rows.popitem(last=False)
+            self.event_links_evicted += 1
+
+    def _on_folder_event(self, payload) -> None:
+        if self._closed:
+            return
+        session, event = payload
+        if (session != self._monitor_session
+                or (self.monitor is None and self._pending_monitor is None)):
+            # Stale delivery from a stopped or replaced monitoring session.
+            self.stale_events_ignored += 1
+            return
+        self._remember_event_row(session, event, self._ingest(event))
+
+    def _record_unscored(self, event: FileEvent, assessment: Assessment) -> int | None:
+        """Persist a late observation without a score, response, or alert change."""
+        response = {"action": "none", "allowed": False, "outcome": "not_attempted", "checks": {},
+                    "reason": "Late observation: it arrived after its evidence window closed, so it was "
+                              "stored without a risk score or response decision."}
+        row_id = self.store.record_event(event, assessment, response=response)
+        self.late_observations += 1
+        if self.late_observations == 1 or self.late_observations % 100 == 0:
+            self.store.record_action(
+                "late_observation",
+                f"{self.late_observations:,} observation(s) arrived after the {self.engine.window_seconds:g}s "
+                "evidence window and were stored unscored. Coverage is incomplete.")
+        self.total_events += 1
+        self.session_events += 1
+        if len(self.observed_files) < 10000:
+            self.observed_files.add(event.path)
+        self.recent.appendleft((event, assessment))
+        self.event_received.emit(event, assessment)
+        self.changed.emit()
+        return row_id
+
+    def _ingest(self, event: FileEvent) -> int | None:
+        """Score one observation exactly once; returns its stored event row id."""
+        expired_before = self.engine.expired_observations
         assessment = self.engine.ingest(event)
+        if self.engine.expired_observations != expired_before:
+            # Never treat an unscored late observation as a Low result: it must
+            # not reset alert de-duplication, change the current response, or
+            # feed lab statistics.
+            return self._record_unscored(event, assessment)
         if event.source == "lab":
             self.lab["peak_score"] = max(self.lab["peak_score"], assessment.score)
             if assessment.level == "High" and self.lab["first_high_at"] is None:
@@ -255,7 +657,7 @@ class Controller(QObject):
         self._responses[assessment.key] = response
         if len(self._responses) > self.engine.MAX_GROUPS:
             self._responses.pop(next(iter(self._responses)))
-        self.store.record_event(event, assessment, response=response)
+        row_id = self.store.record_event(event, assessment, response=response)
         previous = self._alert_levels.get(assessment.key)
         if assessment.level in {"Uncertain", "High"} and previous != assessment.level:
             self.store.record_alert(assessment, response)
@@ -276,6 +678,7 @@ class Controller(QObject):
         self.event_received.emit(event, assessment)
         self.assessment_changed.emit(self.assessment)
         self.changed.emit()
+        return row_id
 
     def start_lab(self, scenario: str) -> None:
         if scenario not in {"suspicious", "benign", "compression"}:
@@ -379,7 +782,7 @@ class Controller(QObject):
         if type(payload.get("total")) is not int or payload["total"] != self.lab["total"]:
             raise ValueError("Unexpected worker fixture count")
         if kind == "event":
-            event = FileEvent(**payload["event"])
+            event = FileEvent(**_worker_event_fields(payload["event"]))
             if type(event.pid) is not int or event.pid != identity["pid"] or event.source != "lab":
                 raise ValueError("Unexpected worker event identity")
             if not Path(event.path).resolve().is_relative_to(Path(self.lab["root"])):
