@@ -79,8 +79,11 @@ class EventStore:
         self._connection.commit()
         self._closed = False
 
-    def record_event(self, event: FileEvent, assessment: Assessment, response: dict | None = None) -> None:
+    def record_event(self, event: FileEvent, assessment: Assessment, response: dict | None = None) -> int:
         """Keep original event metadata and the separate policy decision together.
+
+        Returns the stored row id (used to link audit-only ETW evidence to the
+        exact observation; it never changes the stored event).
 
         Response permission is not an action-success result. Actual process
         outcomes belong in the action audit after the OS operation completes.
@@ -89,7 +92,7 @@ class EventStore:
         assessment_json = json.dumps(assessment.to_dict(), ensure_ascii=False, allow_nan=False)
         response_json = json.dumps(response, ensure_ascii=False, allow_nan=False) if response is not None else None
         with self._connection:
-            self._connection.execute(
+            cursor = self._connection.execute(
                 """INSERT INTO events
                 (timestamp, path, operation, pid, process_name, entropy_before,
                  entropy_after, source, score, level, assessment_json, event_json, response_json)
@@ -101,6 +104,7 @@ class EventStore:
                     assessment_json, event_json, response_json,
                 ),
             )
+        return int(cursor.lastrowid)
 
     def record_action(self, action: str, detail: str, pid: int | None = None) -> None:
         with self._connection:

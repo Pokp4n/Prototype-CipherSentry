@@ -108,14 +108,20 @@ try {
             ForEach-Object { $_ | ConvertFrom-Json }
     )
 
-    if ($records.Count -ne 2) {
+    # M5 schema 2: session_start, two synthetic Write records, session_end.
+    if ($records.Count -ne 4) {
         throw "Unexpected synthetic record count."
     }
-
     foreach ($record in $records) {
-        if ($record.schema -ne 1 -or $record.kind -ne "Write") {
+        if ($record.schema -ne 2 -or $record.session_id -ne $records[0].session_id) {
             throw "Invalid synthetic ETW record."
         }
+    }
+    $writes = @($records | Where-Object { $_.kind -eq "Write" })
+    if ($records[0].kind -ne "session_start" -or $records[0].mode -ne "self_test" -or
+        $records[3].kind -ne "session_end" -or $records[3].status -ne "completed" -or
+        $records[3].events_lost_source -ne "not_applicable_self_test" -or $writes.Count -ne 2) {
+        throw "Invalid synthetic ETW session framing."
     }
 
     Write-Host "=== COMBINED PACKAGE BUILD PASSED ==="

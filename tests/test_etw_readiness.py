@@ -82,12 +82,13 @@ def pump_until(app, predicate, seconds=5):
     assert predicate(), "expected state was not reached"
 
 
-def candidate(path):
+def candidate(path, monitor_session):
     evidence = FolderWriteCorrelation(
         path=str(path), operation="modified", matched_write_count=2,
         unverified_event_pids=(22208,), system_pid4_writes=0, reader_prior_key_candidates=0,
         status="single_unverified_pid", verified_writer_pid=None, containment_authorized=False)
-    return CandidateMatch(str(path), "modified", evidence)
+    # M5: candidates carry the monitoring-session token they were produced for.
+    return CandidateMatch(str(path), "modified", evidence, monitor_session=monitor_session)
 
 
 # --- readiness model -------------------------------------------------------
@@ -236,6 +237,9 @@ def test_default_source_run_controller_reports_not_checked(tmp_path, app):
             "collection_started_by_app": False,
             "attribution_verified": False,
             "candidate_records": 0,
+            "session": None,
+            "stale_evidence_ignored": 0,
+            "invalid_evidence_ignored": 0,
         }
     finally:
         controller.close()
@@ -305,7 +309,7 @@ def test_gui_status_transitions_keep_folder_and_etw_status_independent(tmp_path,
         assert window.status_badge.text() == "●  Folder monitor active"
         assert window.etw_readiness_label.text() == etw_idle  # folder state does not change ETW state
 
-        controller.submit_etw_candidate(candidate(watched / "a.txt"))
+        controller.submit_etw_candidate(candidate(watched / "a.txt", controller.monitor_session))
         pump_until(app, lambda: controller.etw_candidate_count == 1)
         etw_text = window.etw_readiness_label.text()
         assert "not started by CipherSentry · 1 unverified candidate record received" in etw_text

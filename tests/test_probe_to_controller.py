@@ -65,7 +65,8 @@ def test_probe_to_controller_persists_ambiguous_evidence_without_risk_or_contain
 
         # The application receives a candidate from the existing probe callback.
         # The producer runs on another thread, just like real incoming ETW data.
-        probe = EtwWatchdogProbe(str(root), on_match=controller.submit_etw_candidate)
+        probe = EtwWatchdogProbe(str(root), on_match=controller.submit_etw_candidate,
+                                 monitor_session=controller.monitor_session)
         occurred = datetime.now(timezone.utc)
         folder_event = FileEvent(
             timestamp=occurred.timestamp(), path=str(target), operation="modified",

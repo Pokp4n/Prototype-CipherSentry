@@ -36,6 +36,11 @@ class EtwWriteEvidence:
     io_size: int
     filename: str | None
     reader_prior_key_candidate: bool
+    # Schema-2 framing (M5): the collector session and its per-session sequence
+    # number. None for historical schema-1 and CSV evidence. Neither field is
+    # process or file identity; they only order and bind stream records.
+    session_id: str | None = None
+    seq: int | None = None
 
     @property
     def callback_delay_ms(self) -> float:

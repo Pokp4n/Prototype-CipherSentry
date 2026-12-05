@@ -108,7 +108,8 @@ class LiveJoinTests(unittest.TestCase):
         self.assertEqual(probe.not_matched, 1)  # No duplicate resolution.
 
     def test_excludes_unrelated_and_untrusted_folder_source(self):
-        probe = EtwWatchdogProbe(ROOT)
+        # The original Stage 5.5F fixture filter is now an explicit mode (M5).
+        probe = EtwWatchdogProbe(ROOT, target="two_writer_fixture")
         probe.on_etw(create_etw(path=ROOT + r"\other.txt"), received_at=10)
         probe.on_etw(create_etw(path=ROOT + r"-outside\writer-run-4\etw-writer-test.txt"), received_at=10)
         probe.on_folder(create_folder(source="lab"), received_at=10)

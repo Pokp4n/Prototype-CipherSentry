@@ -67,6 +67,15 @@ One live-watchdog test is observational only. The full SciPy/mpmath comparison i
 - alert-only responses in every mode, no file I/O during scoring, persistence, export and ablation replay, lab evidence never scored;
 - monitor-produced evidence driving the chi-square rule, collection off by default, collection for one session when the rule is selected, and a mid-session rule change requiring a restart.
 
+The M5 ETW evidence tests ([ETW_EVIDENCE_INTEGRITY.md](ETW_EVIDENCE_INTEGRITY.md)) start no ETW session and need no elevation:
+- `tests/test_etw_stream_integrity.py`: schema-2 framing, trailer reconciliation, loss reporting, provenance (a stale live start is refused; a replayed self-test stays synthetic), legacy schema 1, hostile records and bounded reads.
+- `tests/test_etw_m5_correlation.py`: scope-mode correlation, out-of-scope counting, unsupported operations, PID 4 and unknown PIDs, shared writes, capacity-eviction gaps, bounded diagnostics, and candidate process context (no command line, PID-reuse flag, home-path redaction, a real exited child).
+- `tests/test_etw_session_isolation.py`: monitoring-session and collector-session binding, the lifecycle audit, `folder_event_id` linkage with exactly-once scoring, refused identity claims, and Windows harness runs with synthetic schema-2 input (complete, truncated, stale-live and root-mismatch).
+
+The negative-control mutation check, which removes each guard and confirms that a test fails, is kept in the M5 evidence package rather than the suite.
+
+The suite does not include the one real Windows ETW capture. That capture was an owner-run elevated step followed by a non-elevated replay, and it is recorded separately with its own evidence package ([ETW_EVIDENCE_INTEGRITY.md](ETW_EVIDENCE_INTEGRITY.md#live-windows-validation-2026-12-05)). Do not repeat an elevated capture as part of routine testing.
+
 ## 2. Check alert-only behaviour first
 
 Start with a new data directory so the policy is known:

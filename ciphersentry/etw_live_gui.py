@@ -6,7 +6,7 @@ controller harness. ETW candidate IDs remain UNVERIFIED, do not enter the
 RiskEngine, and do not authorize process containment.
 
 Windows (Administrator PowerShell):
-  cmd.exe /d /c "dotnet <streamer.dll> | <venv-python.exe> -u -m ciphersentry.etw_live_gui --root <root> --data-dir <new-dir>"
+  cmd.exe /d /c "dotnet <streamer.dll> --root <root> --duration 45 | <venv-python.exe> -u -m ciphersentry.etw_live_gui --root <root> --data-dir <new-dir>"
 
 The end-of-stream leaves the GUI open for inspection; close the window to exit.
 Do not close the GUI before the ETW streamer completes unless aborting the test.
@@ -76,7 +76,7 @@ class LiveGuiSession:
         self._reader.start()
         self._timer.start()
         self.window.show_message("LIVE ETW lab audit running · candidate PIDs unverified · containment disabled for ETW")
-        print("LIVE CipherSentry GUI READY; run two-writer-probe.ps1 after C# reports Listening for events ...", flush=True)
+        print("LIVE CipherSentry GUI READY; run only harmless project-owned writers after C# reports Listening for events ...", flush=True)
         print("View Event explorer -> ETW candidate evidence; do not close GUI until streamer ends.", flush=True)
 
     def _show_first_evidence(self, _payload: dict) -> None:
@@ -93,7 +93,7 @@ class LiveGuiSession:
     def _poll(self) -> None:
         if self._finished or not self._started:
             return
-        self.harness.probe.tick()
+        self.harness.tick()
         if self.harness._stream_finished.is_set():
             if self._eof_seen_at is None:
                 self._eof_seen_at = time.monotonic()
@@ -110,34 +110,21 @@ class LiveGuiSession:
         if not self._started or not self.harness._stream_finished.is_set():
             raise RuntimeError("Cannot finalize before ETW input reaches EOF")
         self._timer.stop()
-        self.harness.probe.finish()
+        self.harness.finish_probe()
         # A CandidateMatch may have been queued from the watchdog worker.
         self.app.processEvents()
         self.harness.controller.stop_monitor()
         self.app.processEvents()
         controller = self.harness.controller
-        probe = self.harness.probe
         print("\n=== CipherSentry LIVE GUI Evidence Summary ===", flush=True)
-        print(f"ETW JSONL records received: {self.harness.stream_count}", flush=True)
-        print(f"Target ETW file writes: {probe.etw_events}", flush=True)
-        print(f"Target watchdog notifications: {probe.folder_events}", flush=True)
-        print(f"Candidate matches: {probe.matched}; unmatched: {probe.not_matched}", flush=True)
-        print(f"Controller audit records: {controller.etw_candidate_count}", flush=True)
-        print(f"Watchdog risk-engine events: {controller.session_events}", flush=True)
-        print(f"Evidence database: {controller.store.path}", flush=True)
-        print("ETW process IDs UNVERIFIED. ETW risk scoring OFF. No ETW containment authorization.", flush=True)
-        if self.harness.stream_error:
-            self.result = 2
-            msg = "ETW input FAILED: " + self.harness.stream_error
-            print(msg, file=sys.stderr, flush=True)
-            self.window.show_message(msg, error=True)
-        elif not self.harness.stream_count or not controller.etw_candidate_count:
-            self.result = 3
-            msg = "Live GUI experiment incomplete: no ETW evidence and/or candidate audits."
-            print(msg, file=sys.stderr, flush=True)
-            self.window.show_message(msg, error=True)
+        for line in self.harness.summary_lines():
+            print(line, flush=True)
+        code, message = self.harness.outcome()
+        self.result = code
+        if message:
+            print(message, file=sys.stderr, flush=True)
+            self.window.show_message(message, error=True)
         else:
-            self.result = 0
             self.window.show_message(
                 f"ETW capture finished. {controller.etw_candidate_count} unverified candidate records saved. "
                 "Review Event explorer; close window when done."

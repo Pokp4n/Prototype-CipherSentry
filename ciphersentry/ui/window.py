@@ -655,11 +655,44 @@ class MainWindow(QMainWindow):
             noun = "record" if records == 1 else "records"
             collection = (f"ETW collection not started by CipherSentry · {records:,} unverified candidate "
                           f"{noun} received from an external lab pipeline")
-        return "\n".join([
+        lines = [
             f"{headline} · {status.get('detail', '')}",
             collection,
             "ETW attribution is experimental and unverified · reported PIDs are not scored and cannot trigger containment",
-        ])
+        ]
+        session = status.get("session")
+        if isinstance(session, dict):
+            lines.append(MainWindow.etw_session_text(session, status.get("stale_evidence_ignored", 0)))
+        return "\n".join(lines)
+
+    _ETW_STREAM_PHRASES = {
+        "awaiting_start": "waiting for the collector start record",
+        "active": "receiving records; completeness not yet known",
+        "legacy_schema1_unframed": "legacy schema-1 records; completeness unknown",
+        "legacy_schema1_ended_unverified": "legacy schema-1 stream ended; completeness unknown",
+        "completed": "ended normally",
+        "completed_with_loss": "ended with reported loss",
+        "cancelled": "cancelled",
+        "collector_failed": "collector reported a failure",
+        "incomplete": "ended without its trailer (incomplete)",
+        "no_session_started": "no collector session started",
+        "rejected": "rejected after an invalid record",
+        "reader_failed": "reader failed",
+    }
+
+    @staticmethod
+    def etw_session_text(session: dict, stale: int = 0) -> str:
+        """Lab ETW stream integrity; separate from risk and never a coverage claim."""
+        phrase = MainWindow._ETW_STREAM_PHRASES.get(session.get("state"), "unknown state")
+        queue = session.get("queue_dropped")
+        kernel = session.get("kernel_loss_status")
+        kernel_text = {"unknown_until_session_end": "unknown until the stream ends",
+                       "reported_zero": "0 reported by the ETW session",
+                       "reported_nonzero": f"{session.get('events_lost')} events reported lost",
+                       }.get(kernel, "unavailable")
+        queue_text = "unknown" if not isinstance(queue, int) else f"{queue:,}"
+        return (f"Lab ETW stream: {phrase} · queue drops {queue_text} · kernel event loss {kernel_text}"
+                f" · stale evidence ignored {stale:,}")
 
     @staticmethod
     def display_filename(path) -> str:
@@ -835,7 +868,11 @@ class MainWindow(QMainWindow):
             table.setRowCount(len(records))
             for row_index, record in enumerate(records):
                 pid_values = record.get("unverified_event_pids", [])
-                pid_text = ", ".join(str(pid) for pid in pid_values) if isinstance(pid_values, list) else ""
+                contexts = record.get("candidate_process_context", [])
+                names = {item.get("pid"): item.get("name") for item in contexts
+                         if isinstance(item, dict)} if isinstance(contexts, list) else {}
+                pid_text = ", ".join(f"{pid} {names[pid]}" if names.get(pid) else str(pid)
+                                     for pid in pid_values) if isinstance(pid_values, list) else ""
                 pid_text = pid_text or "None"
                 try:
                     when = datetime.fromtimestamp(record["timestamp"]).strftime("%H:%M:%S")
@@ -845,8 +882,13 @@ class MainWindow(QMainWindow):
                 status = str(record.get("status", "unavailable")).replace("_", " ")
                 count = record.get("matched_write_count", "?")
                 system = record.get("system_pid4_writes", "?")
+                detail = f"{status} · {count} ETW writes · PID 4: {system}"
+                if record.get("shared_write_count"):
+                    detail += f" · {record['shared_write_count']} shared with another event"
+                if record.get("known_gaps"):
+                    detail += " · evidence degraded"
                 values = [when, filename, str(record.get("operation", "unknown")),
-                          pid_text + " (unverified)", f"{status} · {count} ETW writes · PID 4: {system}"]
+                          pid_text + " (unverified)", detail]
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(value)
                     item.setToolTip(str(record.get("path", "")) if column == 1 else value)
