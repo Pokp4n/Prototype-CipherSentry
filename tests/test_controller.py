@@ -20,6 +20,7 @@ from PySide6.QtCore import QEventLoop, QProcess
 from PySide6.QtWidgets import QApplication
 
 from ciphersentry.controller import Controller
+from ciphersentry.engine import FileEvent
 
 
 @pytest.fixture(scope="module")
@@ -37,6 +38,23 @@ def pump_until(application, predicate, timeout=10.0, description="expected state
         time.sleep(0.01)
     application.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
     assert predicate(), f"Timed out waiting for {description}"
+
+
+# Completion-only hang guard for the owned lab workload. Derived from the
+# worker's actual launch arguments: the deliberate pauses (--files x --delay,
+# 60 x 0.10 = 6.0 s) plus a fixed allowance for start-up, per-file I/O and event
+# processing. Observed full runs took 7.2-15.7 s on the development host
+# (M4 Step 4A/4B evidence). Bounded: a worker that never completes still fails.
+LAB_COMPLETION_ALLOWANCE_SECONDS = 24.0
+
+
+def lab_completion_deadline(controller) -> float:
+    arguments = controller.process.arguments()
+    files = int(arguments[arguments.index("--files") + 1])
+    delay = float(arguments[arguments.index("--delay") + 1])
+    assert 1 <= files <= 1000 and 0.01 <= delay <= 5.0, arguments
+    assert files * delay <= 60.0, "Lab test workloads must stay short; review this deadline"
+    return files * delay + LAB_COMPLETION_ALLOWANCE_SECONDS
 
 
 def pump_for(application, seconds):
@@ -62,6 +80,7 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     controller, errors = live_controller
     controller.save_settings(75, True)
     controller.start_lab("suspicious")
+    completion_deadline = lab_completion_deadline(controller)
     pump_until(qt_application, lambda: controller.lab["status"] in {"Contained", "Failed"}, 6, "automatic containment")
     assert controller.lab["status"] == "Contained", errors
     paused_count = controller.lab["completed"]
@@ -69,6 +88,14 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     assert controller.lab["files_at_containment"] == paused_count
     assert controller.lab["peak_score"] >= controller.settings["threshold"]
     assert controller.containment.is_suspended(controller.lab["pid"])
+    # M6: the triggering decision records permission and the actual OS outcome separately.
+    suspended_rows = [row for row in controller.store.recent_events(200)
+                      if (row["response"] or {}).get("outcome") == "suspended"]
+    assert len(suspended_rows) == 1
+    assert {key: suspended_rows[0]["response"]["containment"][key]
+            for key in ("requested", "permitted", "attempted", "succeeded", "failed")} == {
+        "requested": True, "permitted": True, "attempted": True, "succeeded": True, "failed": False}
+    assert controller.lab["suspension_attempts"] == 1 and controller.lab["suspension_failures"] == 0
     root = Path(controller.lab["root"])
     before = {str(path): path.stat().st_mtime_ns for path in root.rglob("sample-*")}
     pump_for(qt_application, 0.25)
@@ -77,7 +104,7 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     assert controller.lab["completed"] == paused_count
 
     controller.resume_lab()
-    pump_until(qt_application, lambda: not controller.lab_active, 9, "resumed worker to finish")
+    pump_until(qt_application, lambda: not controller.lab_active, completion_deadline, "resumed worker to finish")
     assert controller.lab["status"] == "Completed", errors
     assert controller.lab["completed"] == 60
     assert controller.lab["released"] is True
@@ -89,6 +116,35 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     results = [json.loads(line) for line in (controller.data_dir / "lab-results.jsonl").read_text(encoding="utf-8").splitlines()]
     assert results[-1]["status"] == "Completed"
     assert results[-1]["files_at_containment"] == paused_count
+    assert errors == []
+
+
+def test_new_run_does_not_inherit_the_previous_workers_release(live_controller, qt_application):
+    """M6: a release applies to one worker instance only; a new verified run starts unreleased."""
+    controller, errors = live_controller
+    controller.save_settings(75, True)
+    controller.start_lab("suspicious")
+    completion_deadline = lab_completion_deadline(controller)
+    pump_until(qt_application, lambda: controller.lab["status"] in {"Contained", "Failed"}, 6, "first containment")
+    assert controller.lab["status"] == "Contained", errors
+    first = (controller.lab["pid"], controller.lab["process_context"]["create_time"])
+    controller.resume_lab()
+    assert controller.lab["released"] is True
+    pump_until(qt_application, lambda: not controller.lab_active, completion_deadline, "released worker to finish")
+    assert controller.lab["status"] == "Completed" and controller.lab["suspension_attempts"] == 1
+
+    controller.start_lab("suspicious")
+    assert controller.lab["released"] is False and controller.lab["released_at"] is None
+    assert controller.lab["suspension_attempts"] == 0
+    completion_deadline = lab_completion_deadline(controller)
+    pump_until(qt_application, lambda: controller.lab["status"] in {"Contained", "Failed"}, 6, "second containment")
+    assert controller.lab["status"] == "Contained", errors
+    second = (controller.lab["pid"], controller.lab["process_context"]["create_time"])
+    assert second != first                                       # a different process instance
+    assert controller.lab["released"] is False and controller.lab["suspension_attempts"] == 1
+    controller.resume_lab()
+    pump_until(qt_application, lambda: not controller.lab_active, completion_deadline, "second worker to finish")
+    assert controller.lab["status"] == "Completed", errors
     assert errors == []
 
 
@@ -156,7 +212,9 @@ def test_default_alert_only_reports_high_risk_without_containment(live_controlle
     controller, errors = live_controller
     assert controller.settings["response_mode"] == "alert_only"
     controller.start_lab("suspicious")
-    pump_until(qt_application, lambda: controller.lab["status"] in {"Completed", "Failed"} and not controller.lab_active, 10)
+    completion_deadline = lab_completion_deadline(controller)
+    pump_until(qt_application, lambda: controller.lab["status"] in {"Completed", "Failed"} and not controller.lab_active,
+               completion_deadline)
     assert controller.lab["status"] == "Completed", errors
     assert controller.lab["completed"] == 60
     assert controller.lab["peak_score"] >= 75
@@ -179,7 +237,9 @@ def test_default_alert_only_reports_high_risk_without_containment(live_controlle
     assert errors == []
 
 
-@pytest.mark.parametrize("fault", ["event_pid", "creation_time", "duplicate_ready", "premature_complete"])
+@pytest.mark.parametrize("fault", ["event_pid", "creation_time", "duplicate_ready", "premature_complete",
+                                   "file_header", "operation_correlation", "block_entropy", "chi_square",
+                                   "event_not_object"])
 def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
         live_controller, qt_application, monkeypatch, fault):
     controller, errors = live_controller
@@ -200,6 +260,44 @@ def test_invalid_worker_protocol_fails_closed_and_preserves_evidence(
         message["create_time"] -= 1
     elif fault == "duplicate_ready":
         message["type"] = "ready"
+    elif fault == "file_header":
+        # Folder-monitor header evidence cannot come from the worker, even when valid.
+        assert message["event"]["file_header"] is None
+        message["event"]["file_header"] = {
+            "format": "file-header-v1", "collector": "folder-monitor",
+            "before": None, "before_missing": "not_in_baseline",
+            "after": {"signature": "none-recognised", "bytes_examined": 8, "file_size": 8,
+                      "coverage": "size-matched-short-sample"},
+            "after_missing": None, "comparison": "not-comparable-missing"}
+    elif fault == "operation_correlation":
+        # Folder-monitor correlation evidence cannot come from the worker, even when valid.
+        assert message["event"]["operation_correlation"] is None
+        message["event"]["operation_correlation"] = {
+            "format": "operation-correlation-v1", "collector": "folder-monitor", "window_seconds": 10.0,
+            "move_source": None, "history": None, "history_missing": "not-observed", "destination": None,
+            "relationship": "no-recent-observation-of-path"}
+    elif fault == "block_entropy":
+        # Folder-monitor block evidence cannot come from the worker, even when valid (M3B Step 3A).
+        assert message["event"]["block_entropy"] is None
+        message["event"]["block_entropy"] = {
+            "format": "block-entropy-v1", "block_size": 4096,
+            "before": None, "before_missing": "not_in_baseline",
+            "after": {"file_size": 8, "sample_bytes": 8, "short_read": False, "entropy": [3.0]},
+            "after_missing": None, "blocks": None, "summary": None}
+        FileEvent(**message["event"])  # well formed: refused for its provenance, not its format
+    elif fault == "chi_square":
+        # Folder-monitor chi-square evidence cannot come from the worker, even when valid.
+        assert message["event"]["chi_square"] is None
+        message["event"]["chi_square"] = {
+            "format": "chi-square-v1", "collector": "folder-monitor", "degrees_of_freedom": 255,
+            "minimum_sample_bytes": 1280, "p_threshold": 0.01,
+            "before": None, "before_missing": "not_in_baseline",
+            "after": {"status": "below-minimum-sample", "sample_bytes": 8, "file_size": 8, "short_read": False,
+                      "statistic": None, "p_value": None, "log10_p_value": None, "uniformity": None},
+            "after_missing": None, "comparison": "not-comparable-missing", "sample_lengths_equal": None}
+        FileEvent(**message["event"])  # well formed: refused for its provenance, not its format
+    elif fault == "event_not_object":
+        message["event"] = ["not", "an", "object"]
     else:
         message.update(type="complete", completed=60, root=controller.lab["root"],
                        scenario="benign", elapsed=1)

@@ -11,13 +11,17 @@ import time
 import psutil
 
 
-def collect_process_context(pid: int, expected_create_time: float | None = None) -> dict:
+def collect_process_context(pid: int, expected_create_time: float | None = None, *,
+                            include_command_line: bool = True) -> dict:
     """Read a stable process snapshot, reporting unavailable fields explicitly.
 
     Creation time is rechecked after collection to detect exit/PID reuse. Command
     line values are intentionally not retained: they can contain credentials.
     Metadata identity validation is not file-operation attribution and does not
     authorize containment. Authenticode signature verification is not implemented.
+
+    With ``include_command_line=False`` (the M5 ETW candidate path) the command
+    line is not read at all and ``command_line_available`` stays None.
     """
     result = {
         "pid": pid, "name": None, "executable": None, "parent_pid": None,
@@ -57,10 +61,11 @@ def collect_process_context(pid: int, expected_create_time: float | None = None)
             except psutil.AccessDenied:
                 result["missing"].append(key)
                 result["errors"].append(f"Permission denied for {key}.")
-        try:
-            result["command_line_available"] = bool(process.cmdline())
-        except psutil.AccessDenied:
-            result["missing"].append("command_line")
+        if include_command_line:
+            try:
+                result["command_line_available"] = bool(process.cmdline())
+            except psutil.AccessDenied:
+                result["missing"].append("command_line")
         # Construct a fresh Process: Process.create_time() caches its result.
         current = psutil.Process(pid)
         if current.create_time() != created or not current.is_running() or current.status() == psutil.STATUS_ZOMBIE:
