@@ -127,6 +127,7 @@ This project does not provide general antivirus coverage, ransomware family iden
 - [Windows monitoring feasibility](docs/WINDOWS_MONITORING_FEASIBILITY.md)
 - [ETW evidence integrity and candidate attribution (experimental, audit-only; M5)](docs/ETW_EVIDENCE_INTEGRITY.md)
 - [Published dataset evaluation: RIFO write-range coverage (offline research; M5-D)](docs/RIFO_DATASET_EVALUATION.md)
+- [Graduated response, lab containment and detection policies (M6)](docs/ADAPTIVE_CONTAINMENT.md)
 - [Testing instructions](docs/TESTING.md)
 - [Evaluation methodology](docs/EVALUATION_PLAN.md)
 - [Labelled evaluation harness and pilot](docs/EVALUATION_HARNESS.md)

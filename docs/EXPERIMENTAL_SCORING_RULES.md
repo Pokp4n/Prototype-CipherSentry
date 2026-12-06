@@ -9,6 +9,7 @@
   - **Chi-square transition rule:** on previously unseen NapierOne XLSX content it qualified 21 of 22 ransomware pairs and 0 of 50 legitimate password pairs, against 0 of 22 for the frozen Shannon rise rule (absolute Shannon > 7.95 qualified 22 of 22 on this cohort). It changed no outcome in 32 fresh workload repetitions, so it did not improve workload-level detection over policy A.
   - **Related-path rule:** it changed nothing, and its scoring is not recommended.
   - **Recommended FYP 1 freeze candidate:** policy D (`entropy-chi-square-transition-v1` only, m3-v1 weights, `77cb2e13…`). This is a recommendation only; the default stays `m3-v1` until the owner approves a change.
+  - **M6-C:** policy D is registered as a named, selectable, experimental, **alert-only** policy (`DETECTION_POLICIES["D"]`; evaluation name `m3b-v2-policy-d`). It is not the default and cannot authorize any process action ([ADAPTIVE_CONTAINMENT.md](ADAPTIVE_CONTAINMENT.md#detection-policies-m6-c)).
 
 **Code:**
 - `ciphersentry/engine.py`: `EXPERIMENTAL_RULES`, `_chi_square_transitions`, `_related_paths`, and the rule blocks in `_assess`;

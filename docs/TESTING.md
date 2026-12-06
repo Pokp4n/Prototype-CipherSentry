@@ -24,6 +24,19 @@ The Qt integration tests use an offscreen platform. A pass there does not replac
 
 The suite covers configuration validation, missing evidence, sliding windows, single-directory detection, distinct-file versus repeated-write features, response safety, SQLite migration/exports, real filesystem observations, controlled worker actions, and desktop integration. See [VALIDATION.md](VALIDATION.md) for completed-run evidence.
 
+`tests/test_m6_response_matrix.py` covers the M6 graduated response and lab-containment outcome states ([ADAPTIVE_CONTAINMENT.md](ADAPTIVE_CONTAINMENT.md)). It uses synthetic assessments and a fake process controller that records calls and never touches a process. The synthetic assessments exercise the response boundary only and are not detection results.
+
+It checks:
+- the Low / Uncertain / High / Unscored / unsupported matrix in every mode;
+- idempotent repeated High assessments, user release, and no automatic re-suspension;
+- OS refusal, identity loss between permission and attempt, worker exit, and an audit-storage failure after a successful suspension (the worker stays releasable);
+- stale assessments of an earlier process instance with the same PID;
+- folder, ETW-candidate, historical, imported and user-entered PID evidence;
+- monitor stop;
+- Policy D registration, fingerprints, selection and the restart requirement.
+
+`tests/test_controller.py` checks the same outcome record on a real suspension of the owned lab worker. It also checks that a new verified run does not inherit the previous worker's release.
+
 `tests/test_file_header.py` covers the file-header signature evidence ([FILE_HEADER_EVIDENCE.md](FILE_HEADER_EVIDENCE.md)), which is on by default since M3B Step 1b-E. One test checks that an ordinary monitor collects it by default; the other monitor tests set it explicitly through test subclasses, so disabled mode keeps its own coverage. They check the signature boundaries and precedence, coverage and missing-data states, strict validation, deterministic synthetic notification sequences (including safe-save without invented notifications), unchanged duplicate suppression and block deferral, an instrumented count showing identical file opens, reads and metadata queries with collection on and off, persistence and export, and identical scores, responses and engine snapshots for the 1,278 M3 pilot events with and without the evidence under `m3-v1` and `m3b-v2`. One live-watchdog test is observational only, because notification ordering and coalescing are not guaranteed. `tests/test_controller.py` checks that the lab worker cannot supply header evidence. These tests do not measure performance.
 
 `tests/test_operation_correlation.py` covers the operation-correlation evidence ([OPERATION_CORRELATION_EVIDENCE.md](OPERATION_CORRELATION_EVIDENCE.md)). Deterministic notification sequences with explicit notification times check:

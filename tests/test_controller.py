@@ -88,6 +88,14 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     assert controller.lab["files_at_containment"] == paused_count
     assert controller.lab["peak_score"] >= controller.settings["threshold"]
     assert controller.containment.is_suspended(controller.lab["pid"])
+    # M6: the triggering decision records permission and the actual OS outcome separately.
+    suspended_rows = [row for row in controller.store.recent_events(200)
+                      if (row["response"] or {}).get("outcome") == "suspended"]
+    assert len(suspended_rows) == 1
+    assert {key: suspended_rows[0]["response"]["containment"][key]
+            for key in ("requested", "permitted", "attempted", "succeeded", "failed")} == {
+        "requested": True, "permitted": True, "attempted": True, "succeeded": True, "failed": False}
+    assert controller.lab["suspension_attempts"] == 1 and controller.lab["suspension_failures"] == 0
     root = Path(controller.lab["root"])
     before = {str(path): path.stat().st_mtime_ns for path in root.rglob("sample-*")}
     pump_for(qt_application, 0.25)
@@ -108,6 +116,35 @@ def test_suspicious_lab_is_contained_then_resumes_to_completion(live_controller,
     results = [json.loads(line) for line in (controller.data_dir / "lab-results.jsonl").read_text(encoding="utf-8").splitlines()]
     assert results[-1]["status"] == "Completed"
     assert results[-1]["files_at_containment"] == paused_count
+    assert errors == []
+
+
+def test_new_run_does_not_inherit_the_previous_workers_release(live_controller, qt_application):
+    """M6: a release applies to one worker instance only; a new verified run starts unreleased."""
+    controller, errors = live_controller
+    controller.save_settings(75, True)
+    controller.start_lab("suspicious")
+    completion_deadline = lab_completion_deadline(controller)
+    pump_until(qt_application, lambda: controller.lab["status"] in {"Contained", "Failed"}, 6, "first containment")
+    assert controller.lab["status"] == "Contained", errors
+    first = (controller.lab["pid"], controller.lab["process_context"]["create_time"])
+    controller.resume_lab()
+    assert controller.lab["released"] is True
+    pump_until(qt_application, lambda: not controller.lab_active, completion_deadline, "released worker to finish")
+    assert controller.lab["status"] == "Completed" and controller.lab["suspension_attempts"] == 1
+
+    controller.start_lab("suspicious")
+    assert controller.lab["released"] is False and controller.lab["released_at"] is None
+    assert controller.lab["suspension_attempts"] == 0
+    completion_deadline = lab_completion_deadline(controller)
+    pump_until(qt_application, lambda: controller.lab["status"] in {"Contained", "Failed"}, 6, "second containment")
+    assert controller.lab["status"] == "Contained", errors
+    second = (controller.lab["pid"], controller.lab["process_context"]["create_time"])
+    assert second != first                                       # a different process instance
+    assert controller.lab["released"] is False and controller.lab["suspension_attempts"] == 1
+    controller.resume_lab()
+    pump_until(qt_application, lambda: not controller.lab_active, completion_deadline, "second worker to finish")
+    assert controller.lab["status"] == "Completed", errors
     assert errors == []
 
 

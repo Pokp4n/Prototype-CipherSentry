@@ -39,6 +39,7 @@ def evaluate_response(
     managed_identity_valid: bool = False,
     worker_released: bool = False,
     worker_running: bool = False,
+    worker_suspended: bool = False,
 ) -> ResponseDecision:
     """Decide a safe next step without touching the operating system.
 
@@ -46,6 +47,11 @@ def evaluate_response(
     collector's reliable attribution cannot enter this prototype's managed-child
     response path. Only the explicit ``simulation`` mode supports automatic pause.
     Names, signatures, and familiar executable paths never grant permission.
+
+    ``managed_identity_valid`` must mean that the registered child was revalidated
+    *and* is the same process instance (PID and creation time) that the assessment
+    describes. ``worker_suspended`` makes a repeated High assessment idempotent: an
+    already suspended worker is never suspended again.
     """
     features = getattr(assessment, "features", {})
     context = features.get("process_context", {}) if isinstance(features, dict) else {}
@@ -63,6 +69,8 @@ def evaluate_response(
     names = {str(context.get("name", "")).casefold(), str(assessment.process_name).casefold()}
     if isinstance(executable, str):
         names.add(PureWindowsPath(executable).name.casefold())
+    config = getattr(assessment, "config", None)
+    experimental = isinstance(config, dict) and bool(config.get("experimental_rules"))
     checks = {
         "simulation_mode": mode == "simulation",
         "high_risk": assessment.level == "High",
@@ -73,6 +81,8 @@ def evaluate_response(
         "managed_identity_revalidated": managed_identity_valid is True,
         "worker_running": worker_running is True,
         "worker_not_released": worker_released is False,
+        "worker_not_already_suspended": worker_suspended is False,
+        "standard_detection_policy": not experimental,
     }
     if assessment.level == "Low":
         return ResponseDecision("monitor", False, "Continue monitoring; the current evidence is below the uncertainty threshold. Missing evidence is not proof of safety.", checks)
@@ -81,10 +91,9 @@ def evaluate_response(
     if assessment.level != "High":
         return ResponseDecision("alert_only", False, "Unsupported risk classification; no process action is permitted.", checks)
 
-    config = getattr(assessment, "config", None)
-    if isinstance(config, dict) and config.get("experimental_rules"):
-        # M3B Step 3B: experimental scoring rules are for alert-only evaluation and
-        # never authorize a process action, whatever the response mode.
+    if experimental:
+        # M3B Step 3B / M6-C: experimental scoring rules (including Policy D) are for
+        # alert-only evaluation and never authorize a process action, whatever the mode.
         return ResponseDecision("alert_only", False, "Alert-only: this assessment used experimental scoring rules; "
                                 "experimental policies cannot authorize any process action.", checks)
     if mode != "simulation":
@@ -92,13 +101,17 @@ def evaluate_response(
         if mode != "alert_only":
             reason = "Unknown response mode; falling back to alert-only with automatic containment disabled."
         return ResponseDecision("alert_only", False, reason, checks)
+    if worker_suspended is True:
+        # Idempotent: a repeated High assessment never re-suspends or re-counts a pause.
+        return ResponseDecision("alert_only", False, "Containment was not attempted again: the verified lab worker is "
+                                "already suspended. Release or stop it from the Lab controls.", checks)
 
     failures = [
         ("cooperative_lab_attribution", "the source is not a cooperative managed-lab worker; ordinary or external process attribution cannot authorize this prototype's response"),
         ("stable_process_context", "stable process identity or executable metadata is missing or inconsistent"),
         ("essential_process_excluded", "the process matches an essential-system exclusion"),
         ("corroborating_evidence", "the separate multi-signal candidate condition was not met"),
-        ("managed_identity_revalidated", "the registered child identity could not be revalidated"),
+        ("managed_identity_revalidated", "the registered child identity could not be revalidated or does not match the assessed process instance"),
         ("worker_running", "the managed worker is not running"),
         ("worker_not_released", "the user released this worker for the remainder of the run"),
     ]

@@ -35,10 +35,11 @@ Rule versioning lets experimental rules be added, switched on and off, and compa
 | — | `m3b-v2` | none | 30 / 35 / 25 / 10 / 0 | `48dda602f933aef3e06e57d53dcb87d5637655aa21fa419e08559d380fb8da8c` (unchanged) |
 | B | `m3b-v2-policy-b` | both | 30 / 35 / 25 / 10 / 0 | `757b522d05c24bee2e099b3e9f4a46b68ef8934e4dbf9d304c6866a4f9b660de` |
 | C | `m3b-v2-policy-c` | both | 35 / 25 / 30 / 10 / 0 | `3c3cb991ff1309e9caaa44ad3438ccd8a69276523c1af005b9621daaa9e718a7` |
-| D (Step 3C freeze candidate) | — (configuration in [DETECTION_VALIDATION_STEP3C.md](DETECTION_VALIDATION_STEP3C.md)) | `entropy-chi-square-transition-v1` only | 30 / 35 / 25 / 10 / 0 | `77cb2e13bbc8c45924dfe04e321bb39bd79c30d71e97ce384aab9cac141e48a9` |
+| D (Step 3C freeze candidate; registered in M6-C) | `m3b-v2-policy-d` | `entropy-chi-square-transition-v1` only | 30 / 35 / 25 / 10 / 0 | `77cb2e13bbc8c45924dfe04e321bb39bd79c30d71e97ce384aab9cac141e48a9` |
 
 - **Common settings:** all five use a 10 s window and thresholds 40 / 75.
-- **Step 3C:** policy D is recommended as the FYP 1 freeze candidate. It is **not** the default and is not registered in the evaluation harness; activating it is a separate owner decision.
+- **Step 3C:** policy D is recommended as the FYP 1 freeze candidate ([DETECTION_VALIDATION_STEP3C.md](DETECTION_VALIDATION_STEP3C.md)). It is **not** the default.
+- **M6-C:** policy D is registered in the application (`DETECTION_POLICIES["D"]` in `ciphersentry/engine.py`) and in the evaluation harness (`m3b-v2-policy-d`). It is a named, explicitly selectable, experimental, alert-only policy, and it cannot authorize any process action in any mode ([ADAPTIVE_CONTAINMENT.md](ADAPTIVE_CONTAINMENT.md#detection-policies-m6-c)). No new rule version was added.
 - **Status of B and C:** development candidates, not frozen and not defaults.
 - **Policy C weights:** project-defined, not published research weights. With them, frequency, operations and spread alone can reach High (35 + 30 + 10 = 75) without any entropy evidence. A test demonstrates this on a benign bulk text rewrite.
 

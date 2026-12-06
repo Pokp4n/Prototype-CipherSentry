@@ -17,7 +17,8 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from .containment import ManagedContainment
 from .process_identity import OwnedProcessLaunch
 from .engine import (
-    RULE_CHI_SQUARE_TRANSITION, RULE_RELATED_PATHS, Assessment, FileEvent, RiskConfig, RiskEngine,
+    DETECTION_POLICIES, RULE_CHI_SQUARE_TRANSITION, RULE_RELATED_PATHS, Assessment, FileEvent, RiskConfig,
+    RiskEngine, detection_policy_name, policy_fingerprint,
 )
 from .etw_correlation import ATTRIBUTION_STATUSES, MAX_REFS_REPORTED, FolderWriteCorrelation
 from .etw_process_context import validate_context
@@ -174,6 +175,8 @@ class Controller(QObject):
         self._lab_launch = None
         self._lab_ready = False
         self._lab_complete = False
+        # Details of the most recent suspension request (see pause_lab).
+        self._last_suspension = {"attempted": False, "succeeded": False, "detail": ""}
         self._lab_start_timer = QTimer(self)
         self._lab_start_timer.setSingleShot(True)
         self._lab_start_timer.timeout.connect(lambda: self._fail_lab("Worker identity handshake timed out."))
@@ -196,7 +199,10 @@ class Controller(QObject):
         return {"status": "Idle", "scenario": "", "completed": 0, "total": 60,
                 "pid": None, "launch_pid": None, "root": "", "started_at": None, "first_event_at": None,
                 "first_high_at": None, "contained_at": None, "files_at_containment": None,
-                "released": False, "elapsed": 0.0, "peak_score": 0, "error": "", "process_context": {}}
+                "released": False, "elapsed": 0.0, "peak_score": 0, "error": "", "process_context": {},
+                # M6: actual process-control outcomes, kept apart from policy permission.
+                "suspension_attempts": 0, "suspension_failures": 0, "released_at": None,
+                "last_containment_error": ""}
 
     @property
     def monitoring(self) -> bool:
@@ -272,6 +278,37 @@ class Controller(QObject):
         self.message.emit("Response policy saved.")
         self.assessment_changed.emit(None)
         self.changed.emit()
+
+    @property
+    def detection_policy(self) -> dict:
+        """Name, fingerprint and status of the active detection policy (None name = custom)."""
+        config = self.engine.config
+        name = detection_policy_name(config)
+        experimental = bool(config.experimental_rules)
+        return {"name": name, "fingerprint": policy_fingerprint(config), "experimental": experimental,
+                # Only a non-experimental policy can ever reach the separate lab-containment checks.
+                "process_action_possible": not experimental and self.settings["response_mode"] == "simulation"}
+
+    def select_detection_policy(self, name: str) -> None:
+        """Select a registered detection policy by name (M6-C), keeping the response mode.
+
+        Uses the existing settings path, so the session evidence-collection check
+        applies: Policy D needs chi-square collection, which is fixed when monitoring
+        starts, so it is refused while a monitor without that evidence is running.
+        Selecting an experimental policy never enables a process action.
+        """
+        if not isinstance(name, str) or name not in DETECTION_POLICIES:
+            raise ValueError(f"Unknown detection policy; choose one of: {', '.join(DETECTION_POLICIES)}")
+        policy = DETECTION_POLICIES[name]
+        # Explicit rule fields: save_settings otherwise keeps the current rules when they are omitted.
+        values = {**policy.config.to_dict(), "rules_version": policy.config.rules_version,
+                  "experimental_rules": list(policy.config.experimental_rules)}
+        self.save_settings(policy.config.high_threshold, self.settings["auto_contain"], values)
+        self.store.record_action("detection_policy_selected", json.dumps(
+            {"name": policy.name, "fingerprint": policy.fingerprint, "experimental": policy.experimental,
+             "response_mode": self.settings["response_mode"],
+             "note": "Experimental policies are alert-only and cannot authorize any process action."
+                     if policy.experimental else "Frozen default policy."}))
 
     def _record_error(self, text: str) -> None:
         if not self._closed:
@@ -639,19 +676,42 @@ class Controller(QObject):
         valid = False
         if assessment.eligible_for_containment and assessment.pid == self.lab["pid"] and self.lab_active:
             try:
-                self.containment.validate(assessment.pid)
+                identity = self.containment.validate(assessment.pid)
+                # M6: bind the decision to the exact registered process instance. A
+                # same-PID assessment of an earlier or different process is stale.
+                assessed = assessment.features.get("process_context") if isinstance(assessment.features, dict) else None
+                if not isinstance(assessed, dict) or assessed.get("create_time") != identity["create_time"]:
+                    raise ValueError("the assessment does not describe the currently registered worker instance")
                 valid = True
             except Exception as exc:
                 self.error.emit(f"Containment identity check failed: {exc}")
+        is_lab_worker = assessment.pid is not None and assessment.pid == self.lab["pid"]
         decision = evaluate_response(assessment, mode=self.settings["response_mode"],
                                      managed_identity_valid=valid, worker_released=self.lab["released"],
-                                     worker_running=self.lab["status"] == "Running")
+                                     worker_running=self.lab["status"] == "Running",
+                                     worker_suspended=is_lab_worker and self.lab["status"] == "Contained")
         response = decision.to_dict()
         response["outcome"] = "not_attempted"
+        # M6: permission is not success. Record each stage separately.
+        containment = {
+            "requested": decision.checks.get("simulation_mode") is True and decision.checks.get("high_risk") is True,
+            "permitted": decision.allowed, "attempted": False, "succeeded": False, "failed": False,
+            "released": is_lab_worker and self.lab["released"] is True, "detail": "",
+        }
         if decision.allowed and decision.action == "suspend_lab":
             succeeded = self.pause_lab(automatic=True)
-            response["outcome"] = "suspended" if succeeded else "failed"
-            response["reason"] += " Worker suspended." if succeeded else " Suspension failed; see action history."
+            attempt = dict(self._last_suspension)
+            containment.update(attempted=attempt["attempted"], succeeded=succeeded, failed=not succeeded,
+                               detail=attempt["detail"])
+            if succeeded:
+                response["outcome"] = "suspended"
+                response["reason"] += " Worker suspended."
+            elif attempt["attempted"]:
+                response["outcome"] = "failed"
+                response["reason"] += " The suspension attempt failed; see action history."
+            else:
+                response["reason"] += f" Suspension was not attempted: {attempt['detail']}"
+        response["containment"] = containment
         assessment = replace(assessment, response_reason=response["reason"])
         self.current_response = response
         self._responses[assessment.key] = response
@@ -876,39 +936,73 @@ class Controller(QObject):
             handle.write(json.dumps(result) + "\n")
 
     def pause_lab(self, automatic: bool = False) -> bool:
+        """Suspend only the registered lab child; True only after the OS call succeeded.
+
+        ``_last_suspension`` records whether an OS suspend call was attempted, and
+        why not or why it failed. Identity is revalidated before the attempt, and
+        ``ManagedContainment.suspend`` rechecks it again immediately before acting.
+        """
+        self._last_suspension = {"attempted": False, "succeeded": False, "detail": ""}
         if not self.lab_active or self.lab["status"] != "Running":
+            self._last_suspension["detail"] = "the managed worker is not running."
             return False
+        if automatic and self.settings["response_mode"] != "simulation":
+            self._last_suspension["detail"] = "simulation mode is not enabled."
+            return False
+        pid = self.lab["pid"]
         try:
-            if automatic and self.settings["response_mode"] != "simulation":
-                return False
-            self.containment.validate(self.lab["pid"])
-            self.containment.suspend(self.lab["pid"])
-            self.lab["status"] = "Contained"
-            if self.lab["contained_at"] is None:
-                self.lab["contained_at"] = time.time()
-                self.lab["files_at_containment"] = self.lab["completed"]
-            reason = "Multi-signal threshold reached" if automatic else "Manual pause by user"
-            self.store.record_action("worker_suspended", reason, self.lab["pid"])
+            self.containment.validate(pid)
+        except Exception as exc:
+            return self._suspension_failed(pid, f"identity revalidation failed before any attempt: {exc}", False)
+        self._last_suspension["attempted"] = True
+        self.lab["suspension_attempts"] += 1
+        try:
+            self.containment.suspend(pid)
+        except Exception as exc:
+            return self._suspension_failed(pid, f"the suspend attempt failed: {exc}", True)
+        self.lab["status"] = "Contained"
+        if self.lab["contained_at"] is None:
+            self.lab["contained_at"] = time.time()
+            self.lab["files_at_containment"] = self.lab["completed"]
+        reason = "Multi-signal threshold reached" if automatic else "Manual pause by user"
+        self._last_suspension.update(succeeded=True, detail=reason)
+        try:
+            self.store.record_action("worker_suspended", reason, pid)
             if not self._reading_lab:
                 self._read_lab()
-            self.message.emit(f"Simulation worker paused. {reason}.")
         except Exception as exc:
-            self.error.emit(f"Containment failed: {exc}")
-            return False
+            # The OS suspension succeeded; never report it as failed because bookkeeping did.
+            self.error.emit(f"Worker suspended, but recording the outcome failed: {exc}")
+        self.message.emit(f"Simulation worker paused. {reason}.")
         self.lab_changed.emit()
         self.changed.emit()
         return True
 
+    def _suspension_failed(self, pid, detail: str, attempted: bool) -> bool:
+        """Report a permitted or requested suspension that did not take effect."""
+        self._last_suspension.update(attempted=attempted, succeeded=False, detail=detail)
+        self.lab["suspension_failures"] += 1
+        self.lab["last_containment_error"] = detail
+        self.store.record_action("worker_suspend_failed" if attempted else "worker_suspend_not_attempted", detail, pid)
+        self.error.emit(f"Containment failed: {detail}")
+        self.lab_changed.emit()
+        self.changed.emit()
+        return False
+
     def resume_lab(self) -> None:
+        """User-authorized release. Automatic containment stays bypassed for this run."""
         if not self.lab_active or self.lab["status"] != "Contained":
             return
         try:
             self.containment.resume(self.lab["pid"])
-            self.lab.update(status="Running", released=True)
+        except Exception as exc:
+            self.lab["last_containment_error"] = f"resume failed: {exc}"
+            self.store.record_action("worker_resume_failed", str(exc), self.lab["pid"])
+            self.error.emit(f"Could not resume worker: {exc}")
+        else:
+            self.lab.update(status="Running", released=True, released_at=time.time())
             self.store.record_action("worker_resumed", "User released worker; auto-containment bypassed for this run", self.lab["pid"])
             self.message.emit("Worker released. Automatic containment is bypassed for the rest of this run.")
-        except Exception as exc:
-            self.error.emit(f"Could not resume worker: {exc}")
         self.lab_changed.emit()
         self.changed.emit()
 

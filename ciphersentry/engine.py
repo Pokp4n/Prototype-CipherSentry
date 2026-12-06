@@ -5,6 +5,8 @@ separate response policy must revalidate identity, provenance and permissions.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import time
 from bisect import bisect_left, bisect_right
@@ -131,6 +133,55 @@ class RiskConfig:
         if set(value) - allowed:
             raise ValueError("Unknown risk configuration fields")
         return cls(**value)
+
+
+def policy_fingerprint(config: "RiskConfig") -> str:
+    """SHA-256 of the canonical risk configuration (same as scripts.eval_workloads.policy_sha256)."""
+    return hashlib.sha256(json.dumps(config.to_dict(), sort_keys=True).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class DetectionPolicy:
+    """A named, selectable detection policy. ``experimental`` policies are alert-only."""
+    name: str
+    config: RiskConfig
+    fingerprint: str
+    experimental: bool
+    description: str
+
+
+# M6-C: named detection policies the application can select. Policy A is the
+# frozen default. Policy D is the M3B Step 3C freeze candidate (chi-square
+# transition rule only, m3-v1 weights, window and thresholds). Because it uses an
+# experimental rule, every Policy D assessment is ineligible for any process
+# action in every response mode (engine eligibility and response.py both refuse).
+# The fingerprints are pinned here and checked when the module loads.
+POLICY_DEFAULT = "A"
+POLICY_D = "D"
+DETECTION_POLICIES: Mapping[str, DetectionPolicy] = MappingProxyType({
+    POLICY_DEFAULT: DetectionPolicy(
+        POLICY_DEFAULT, RiskConfig(),
+        "dce51df451e15491ee075618bfe0c09c9268f8f8343686ce9102477f85d6bc97", False,
+        "Policy A: frozen m3-v1 rules, the M3 pilot policy and application default."),
+    POLICY_D: DetectionPolicy(
+        POLICY_D, RiskConfig(rules_version=RULES_EXPERIMENTAL, experimental_rules=(RULE_CHI_SQUARE_TRANSITION,)),
+        "77cb2e13bbc8c45924dfe04e321bb39bd79c30d71e97ce384aab9cac141e48a9", True,
+        "Policy D (experimental, alert-only): m3b-v2 with only entropy-chi-square-transition-v1 and the m3-v1 "
+        "weights, window and thresholds. Improved affected-file qualification on NapierOne pairs; no improved "
+        "workload-level detection was shown. Cannot authorize any process action."),
+})
+for _policy in DETECTION_POLICIES.values():
+    if policy_fingerprint(_policy.config) != _policy.fingerprint or _policy.experimental != bool(_policy.config.experimental_rules):
+        raise RuntimeError(f"Detection policy {_policy.name} does not match its frozen fingerprint")
+del _policy
+
+
+def detection_policy_name(config: RiskConfig) -> str | None:
+    """Name of the registered policy equal to ``config``, or None for a custom configuration."""
+    for policy in DETECTION_POLICIES.values():
+        if policy.config == config:
+            return policy.name
+    return None
 
 
 def shannon_entropy(data: bytes) -> float:

@@ -63,6 +63,13 @@ STEP3B_POLICY_B = {**FROZEN_POLICY, "rules_version": "m3b-v2", "experimental_rul
 STEP3B_POLICY_C = {**STEP3B_POLICY_B,
                    "weights": {"frequency": 35, "entropy": 25, "operations": 30, "spread": 10, "context": 0}}
 
+# M3B Step 3C freeze candidate, registered in M6-C as a selectable experimental
+# alert-only policy: only the chi-square transition rule, with the m3-v1 weights,
+# window and thresholds. SHA-256 77cb2e13... (pinned in tests and in
+# ciphersentry.engine.DETECTION_POLICIES). It is not the default.
+STEP3C_POLICY_D = {**FROZEN_POLICY, "rules_version": "m3b-v2",
+                   "experimental_rules": ["entropy-chi-square-transition-v1"]}
+
 DEFAULT_POLICY_VERSION = "m3-v1"
 EVALUATION_POLICIES = {
     "m3-v1": {"policy": FROZEN_POLICY, "status": "frozen",
@@ -77,6 +84,10 @@ EVALUATION_POLICIES = {
                         "note": "M3B Step 3B policy C: both experimental rules with project-defined weights "
                                 "35/25/30/10/0. Development candidate, not frozen; alert-only. Can reach High "
                                 "without entropy evidence."},
+    "m3b-v2-policy-d": {"policy": STEP3C_POLICY_D, "status": "experimental",
+                        "note": "M3B Step 3C policy D (M6-C registration): chi-square transition rule only with the "
+                                "m3-v1 weights. Frozen configuration candidate; experimental and alert-only; never "
+                                "authorizes a process action. Not the default."},
 }
 
 
