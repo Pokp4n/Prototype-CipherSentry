@@ -273,4 +273,5 @@ It was **not** a simultaneous live end-to-end pipeline. The collector writes onl
   - the folder monitor's own queue of 2,048, which counts drops.
   A Controller blocked for a long time would still let these queues grow.
 - Candidate process metadata is a snapshot of whichever process holds that PID when sampled. It does not verify which process wrote the file.
+- The published RIFO dataset cannot validate ETW–watchdog attribution. It has no watchdog observations and no independent writer ground truth, and it uses a different provider and schema ([RIFO_DATASET_EVALUATION.md](RIFO_DATASET_EVALUATION.md#17-why-rifo-cannot-validate-etwwatchdog-attribution)). Attribution evidence remains the controlled M5 capture and replay.
 - Results come from one Windows host and are indicative only.

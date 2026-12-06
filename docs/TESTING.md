@@ -76,6 +76,8 @@ The negative-control mutation check, which removes each guard and confirms that 
 
 The suite does not include the one real Windows ETW capture. That capture was an owner-run elevated step followed by a non-elevated replay, and it is recorded separately with its own evidence package ([ETW_EVIDENCE_INTEGRITY.md](ETW_EVIDENCE_INTEGRITY.md#live-windows-validation-2026-12-05)). Do not repeat an elevated capture as part of routine testing.
 
+The offline RIFO published-dataset analysis is not part of the suite either. Its 48 synthetic unit tests and its analysis code are kept with its evidence package, outside the repository ([RIFO_DATASET_EVALUATION.md](RIFO_DATASET_EVALUATION.md)). No RIFO data is stored in the repository.
+
 ## 2. Check alert-only behaviour first
 
 Start with a new data directory so the policy is known:
