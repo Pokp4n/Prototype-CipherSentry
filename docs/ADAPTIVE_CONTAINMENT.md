@@ -57,7 +57,8 @@ Each original paper was read locally. Pages and SHA-256 values are in the eviden
      - at least 3 indicator families;
      - the registered child is revalidated **and** matches the assessed instance;
      - the worker is running, **not already suspended**, and **not released**;
-     - a **standard (non-experimental) detection policy** is in use.
+     - a **standard (non-experimental) detection policy** is in use;
+     - **ESR-1B:** the assessment's recorded configuration is **exactly a registered, non-experimental policy** (today Policy A only). Custom configurations (reduced indicators, or edited weights, window or thresholds), unregistered rule-version variants, and missing or unreadable configurations still score and alert, but are alert-only in every mode. Both the scoring layer and the response policy check this independently. Each response record also carries an audit-only `policy` entry (name, fingerprint, registered, experimental, action-eligible). That entry is written after the decision and is never read back as authorisation.
    - Anything else, including Unscored or unknown levels and unknown modes, gets no process action.
 3. **Independent authorization** (`Controller._ingest`, `ManagedContainment.validate`):
    - Identity is revalidated: owner launch, creation time, executable, exact arguments and ancestry.

@@ -18,7 +18,7 @@ from .containment import ManagedContainment
 from .process_identity import OwnedProcessLaunch
 from .engine import (
     DETECTION_POLICIES, RULE_CHI_SQUARE_TRANSITION, RULE_RELATED_PATHS, Assessment, FileEvent, RiskConfig,
-    RiskEngine, detection_policy_name, policy_fingerprint,
+    RiskEngine, action_eligible_policy_name, detection_policy_name, policy_fingerprint,
 )
 from .etw_correlation import ATTRIBUTION_STATUSES, MAX_REFS_REPORTED, FolderWriteCorrelation
 from .etw_process_context import validate_context
@@ -93,6 +93,26 @@ def _worker_event_fields(value) -> dict:
         if value.get(field_name) is not None:
             raise ValueError(f"Worker events cannot carry folder-monitor {label} evidence")
     return value
+
+
+def _policy_audit(config) -> dict:
+    """Describe the detection policy an assessment used, for the audit record only (ESR-1B).
+
+    Computed after the response decision and never read back: it is not an
+    authorization input. ``name`` None means a custom or unregistered configuration;
+    ``action_eligible`` repeats what the response policy derived independently.
+    """
+    try:
+        rebuilt = RiskConfig.from_dict(dict(config))
+        if rebuilt.to_dict() != config:
+            raise ValueError("not a canonical configuration record")
+    except Exception:
+        return {"name": None, "fingerprint": None, "registered": False, "experimental": None,
+                "action_eligible": False, "note": "Recorded configuration could not be verified."}
+    name = detection_policy_name(rebuilt)
+    return {"name": name, "fingerprint": policy_fingerprint(rebuilt), "registered": name is not None,
+            "experimental": bool(rebuilt.experimental_rules),
+            "action_eligible": action_eligible_policy_name(rebuilt) is not None}
 
 
 def _required_collection(config: RiskConfig) -> dict[str, str]:
@@ -286,8 +306,10 @@ class Controller(QObject):
         name = detection_policy_name(config)
         experimental = bool(config.experimental_rules)
         return {"name": name, "fingerprint": policy_fingerprint(config), "experimental": experimental,
-                # Only a non-experimental policy can ever reach the separate lab-containment checks.
-                "process_action_possible": not experimental and self.settings["response_mode"] == "simulation"}
+                # Only a registered, non-experimental policy (ESR-1B) can ever reach the
+                # separate lab-containment checks; custom configurations are alert-only.
+                "process_action_possible": (action_eligible_policy_name(config) is not None
+                                            and self.settings["response_mode"] == "simulation")}
 
     def select_detection_policy(self, name: str) -> None:
         """Select a registered detection policy by name (M6-C), keeping the response mode.
@@ -692,6 +714,8 @@ class Controller(QObject):
                                      worker_suspended=is_lab_worker and self.lab["status"] == "Contained")
         response = decision.to_dict()
         response["outcome"] = "not_attempted"
+        # ESR-1B audit metadata, added after the decision; never an authorization input.
+        response["policy"] = _policy_audit(getattr(assessment, "config", None))
         # M6: permission is not success. Record each stage separately.
         containment = {
             "requested": decision.checks.get("simulation_mode") is True and decision.checks.get("high_risk") is True,

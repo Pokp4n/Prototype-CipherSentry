@@ -184,6 +184,23 @@ def detection_policy_name(config: RiskConfig) -> str | None:
     return None
 
 
+def action_eligible_policy_name(config: RiskConfig) -> str | None:
+    """Name of the registered, non-experimental policy exactly equal to ``config``, else None.
+
+    ESR-1B: only such a policy (today Policy A) can make an assessment eligible for a
+    lab process action. Custom, reduced, re-weighted, re-thresholded, unregistered
+    rule-version and experimental configurations still score and alert, but are
+    alert-only. Registration is decided by configuration equality, never by a name
+    or fingerprint string supplied with the evidence.
+    """
+    if not isinstance(config, RiskConfig) or config.experimental_rules:
+        return None
+    for policy in DETECTION_POLICIES.values():
+        if not policy.experimental and not policy.config.experimental_rules and policy.config == config:
+            return policy.name
+    return None
+
+
 def shannon_entropy(data: bytes) -> float:
     if not data:
         return 0.0
@@ -466,6 +483,17 @@ class RiskEngine:
         self._watermark: float | None = None
         # Observations that arrived after the evidence window and were not scored.
         self.expired_observations = 0
+        # ESR-1B: (config object, action-eligible policy name) for the configuration
+        # last checked. Keyed by identity, so any replacement of ``config`` (configure,
+        # the threshold alias or direct assignment) is re-checked before use.
+        self._policy_check: tuple[RiskConfig | None, str | None] = (None, None)
+
+    def _action_eligible_policy(self) -> str | None:
+        config, name = self._policy_check
+        if config is not self.config:
+            name = action_eligible_policy_name(self.config)
+            self._policy_check = (self.config, name)
+        return name
 
     @property
     def window_seconds(self) -> float:
@@ -716,8 +744,11 @@ class RiskEngine:
         score = sum(signal.points for signal in signals)
         contributing = sum(signal.points > 0 for signal in signals)
         level = "High" if score >= self.config.high_threshold else "Uncertain" if score >= self.config.uncertain_threshold else "Low"
-        # Experimental policies are for alert-only evaluation: never eligible.
-        eligible = attributed and level == "High" and contributing >= 3 and not self.config.experimental_rules
+        # Experimental policies are for alert-only evaluation: never eligible. ESR-1B:
+        # neither is any configuration that is not exactly a registered standard policy.
+        registered_standard = self._action_eligible_policy() is not None
+        eligible = (attributed and level == "High" and contributing >= 3 and not self.config.experimental_rules
+                    and registered_standard)
         if not attributed:
             reason = "Alert-only: reliable writer attribution is unavailable. No process action is authorized."
         elif level != "High":
@@ -727,6 +758,9 @@ class RiskEngine:
                       "any process action.")
         elif contributing < 3:
             reason = "Alert only: fewer than three indicator families contribute; a high score alone cannot authorize containment."
+        elif not registered_standard:
+            reason = ("Alert-only: this assessment used a custom or unregistered detection configuration; only a "
+                      "registered standard detection policy can authorize a lab process action.")
         else:
             reason = "Candidate for a separate safety review only; response mode and live registered-child identity must be checked before any action."
         features = {"window_seconds": self.window_seconds, "modification_count": len(changes),

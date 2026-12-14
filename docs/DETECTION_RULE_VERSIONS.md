@@ -25,6 +25,7 @@ Rule versioning lets experimental rules be added, switched on and off, and compa
 - **Rule off:** its code path is exactly the `m3-v1` path, and the evidence has no effect.
 - **Unchanged:** frequency, directory spread and process context (zero points). There is no sixth indicator, no extra weight and no renormalization.
 - **Alert-only:** an assessment made with any experimental rule is never eligible for containment, and the response policy refuses it in every mode.
+- **Registration (ESR-1B):** `m3b-v2` with no rule named still *scores* exactly like `m3-v1`. It is not a registered policy, however, so it is alert-only. Only a configuration exactly equal to a registered, non-experimental policy (today Policy A) can be eligible for a lab process action.
 - **Collection:** when a selected rule needs evidence that is off by default (chi-square), the Controller turns it on for that monitoring session only. Selecting such a rule during a session that lacks that evidence is refused until monitoring is restarted.
 
 ### Step 3B development policies

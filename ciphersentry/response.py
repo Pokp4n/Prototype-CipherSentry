@@ -10,7 +10,28 @@ from dataclasses import asdict, dataclass
 import math
 from pathlib import PureWindowsPath
 
-from .engine import Assessment
+from .engine import Assessment, RiskConfig, action_eligible_policy_name
+
+
+def assessment_policy_name(config) -> str | None:
+    """Registered standard policy that ``config`` (an assessment's recorded configuration) equals, else None.
+
+    ESR-1B, independent of the scoring layer's eligibility flag: the configuration is
+    rebuilt and compared with the registered policies. A missing, malformed, unknown,
+    custom or experimental configuration gives None, so authorization uncertainty
+    fails closed. Policy names or fingerprints carried as audit metadata are never read.
+    """
+    if not isinstance(config, dict):
+        return None
+    try:
+        rebuilt = RiskConfig.from_dict(dict(config))
+        # The record must be the complete canonical serialization: an empty or partial
+        # dictionary would otherwise be completed with defaults and look like Policy A.
+        if rebuilt.to_dict() != config:
+            return None
+    except Exception:  # Any doubt about the recorded configuration: no authorization.
+        return None
+    return action_eligible_policy_name(rebuilt)
 
 
 # A defence-in-depth exclusion, not a way to infer whether an application is safe.
@@ -71,6 +92,7 @@ def evaluate_response(
         names.add(PureWindowsPath(executable).name.casefold())
     config = getattr(assessment, "config", None)
     experimental = isinstance(config, dict) and bool(config.get("experimental_rules"))
+    registered_policy = assessment_policy_name(config)
     checks = {
         "simulation_mode": mode == "simulation",
         "high_risk": assessment.level == "High",
@@ -83,6 +105,8 @@ def evaluate_response(
         "worker_not_released": worker_released is False,
         "worker_not_already_suspended": worker_suspended is False,
         "standard_detection_policy": not experimental,
+        # ESR-1B: the recorded configuration is exactly a registered, non-experimental policy.
+        "registered_detection_policy": registered_policy is not None,
     }
     if assessment.level == "Low":
         return ResponseDecision("monitor", False, "Continue monitoring; the current evidence is below the uncertainty threshold. Missing evidence is not proof of safety.", checks)
@@ -96,6 +120,12 @@ def evaluate_response(
         # alert-only evaluation and never authorize a process action, whatever the mode.
         return ResponseDecision("alert_only", False, "Alert-only: this assessment used experimental scoring rules; "
                                 "experimental policies cannot authorize any process action.", checks)
+    if registered_policy is None:
+        # ESR-1B: custom, reduced, re-weighted, re-thresholded, unregistered or unreadable
+        # configurations are alert-only in every mode. They still score and alert.
+        return ResponseDecision("alert_only", False, "Alert-only: this assessment used a custom, unregistered or "
+                                "unverifiable detection configuration; only a registered standard detection policy "
+                                "can authorize a lab process action.", checks)
     if mode != "simulation":
         reason = "Alert-only policy: high-risk ransomware-like file activity was observed; automatic containment is disabled."
         if mode != "alert_only":

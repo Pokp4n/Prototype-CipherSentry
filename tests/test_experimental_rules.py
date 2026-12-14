@@ -465,7 +465,15 @@ def test_experimental_policies_are_alert_only_even_in_simulation_mode():
     decision = evaluate_response(experimental, **kwargs)
     assert (decision.action, decision.allowed) == ("alert_only", False)
     assert "experimental scoring rules" in decision.reason
-    assert evaluate_response(_assess(events, V2), **kwargs).allowed is True  # empty-rule m3b-v2 equals baseline
+    # ESR-1B (owner decision D-2): empty-rule m3b-v2 still *scores* exactly like the
+    # baseline, but it is not a registered policy, so it is alert-only. Registration,
+    # not scoring equivalence, authorizes a lab process action.
+    unregistered = _assess(events, V2)
+    assert (unregistered.score, unregistered.level) == (baseline.score, baseline.level)
+    assert unregistered.eligible_for_containment is False
+    decision = evaluate_response(unregistered, **kwargs)
+    assert (decision.action, decision.allowed) == ("alert_only", False)
+    assert decision.checks["registered_detection_policy"] is False
 
 
 # --- no file I/O, persistence and replay --------------------------------------------
