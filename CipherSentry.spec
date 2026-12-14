@@ -1,11 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all
+import os
 
 datas = []
 binaries = []
 hiddenimports = []
 hiddenimports += collect_submodules('ciphersentry')
+# M7-B.1: bundled UI branding assets (see ciphersentry/ui/assets/SOURCE.md).
+# An explicit source-tree path is used because collect_data_files() cannot import
+# an uninstalled source checkout and silently collects nothing.
+datas += [(os.path.join(SPECPATH, 'ciphersentry', 'ui', 'assets'), os.path.join('ciphersentry', 'ui', 'assets'))]
 tmp_ret = collect_all('PySide6')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
@@ -41,6 +46,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=os.path.join(SPECPATH, 'ciphersentry', 'ui', 'assets', 'logo', 'CipherSentry.ico'),
 )
 coll = COLLECT(
     exe,

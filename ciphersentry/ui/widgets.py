@@ -12,12 +12,23 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QProgressBar,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from .theme import BORDER, MINT, MUTED, TEXT
+from . import assets
+from .theme import (
+    ACCENTS, BORDER, MINT, MUTED, NAV_ITEM_HEIGHT, RISK_HIGH, RISK_LOW, RISK_UNCERTAIN, TEXT, UNSCORED,
+    CYAN, VIOLET, mix,
+)
+
+
+def _qcolor(color: str, alpha: int = 255) -> QColor:
+    result = QColor(color)
+    result.setAlpha(alpha)
+    return result
 
 
 def _path(points: list[tuple[float, float]], close: bool = False) -> QPainterPath:
@@ -98,20 +109,50 @@ def draw_icon(painter: QPainter, name: str, color: str = MUTED) -> None:
 
 
 class Icon(QWidget):
-    def __init__(self, name: str, size: int = 22, color: str = MUTED, parent: QWidget | None = None):
+    """A 24-unit line icon.
+
+    ``name`` is the painted icon used historically. When ``asset`` names an
+    allowlisted design SVG, that SVG is rendered (recoloured to ``color``);
+    if the asset is unavailable the painted ``name`` icon is drawn instead.
+    """
+
+    def __init__(self, name: str, size: int = 22, color: str = MUTED, parent: QWidget | None = None,
+                 asset: str | None = None):
         super().__init__(parent)
         self.name = name
+        self.asset = asset
         self.color = color
+        self._renderer = None
         self.setFixedSize(size, size)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._load()
+
+    def _load(self) -> None:
+        self._renderer = assets.renderer(assets.icon_svg(self.asset, self.color)) if self.asset else None
+
+    @property
+    def uses_asset(self) -> bool:
+        return self._renderer is not None
+
+    def set_color(self, color: str) -> None:
+        if color != self.color:
+            self.color = color
+            self._load()
+            self.update()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._renderer is not None:
+            self._renderer.render(painter, QRectF(0, 0, self.width(), self.height()))
+            return
         painter.scale(self.width() / 24, self.height() / 24)
         draw_icon(painter, self.name, self.color)
 
 
 class ShieldMark(QWidget):
+    """The painted shield graphic (kept on the Overview hero until M7-B.2)."""
+
     def __init__(self, size: int = 44, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedSize(size, size)
@@ -119,8 +160,8 @@ class ShieldMark(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#2b574b"), 1))
-        painter.setBrush(QColor("#16382f"))
+        painter.setPen(QPen(_qcolor(MINT, 90), 1))
+        painter.setBrush(_qcolor(MINT, 36))
         painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 11, 11)
         painter.translate(self.width() * 0.19, self.height() * 0.19)
         painter.scale(self.width() * 0.62 / 24, self.height() * 0.62 / 24)
@@ -143,11 +184,11 @@ class StatCard(QFrame):
         top.addWidget(Icon(icon, 18, MUTED))
         layout.addLayout(top)
         self.value_label = QLabel(value)
-        self.value_label.setStyleSheet("font-size: 28px; font-weight: 650; color: #eff5fb;")
+        self.value_label.setStyleSheet(f"font-size: 28px; font-weight: 650; color: {TEXT};")
         layout.addWidget(self.value_label)
         self.caption_label = QLabel(caption)
         self.caption_label.setObjectName("muted")
-        self.caption_label.setStyleSheet("font-size: 10px; color: #8fa3b8;")
+        self.caption_label.setStyleSheet(f"font-size: 10px; color: {MUTED};")
         self.caption_label.setWordWrap(True)
         layout.addWidget(self.caption_label)
 
@@ -187,16 +228,16 @@ class RiskChart(QWidget):
         painter.setFont(font)
         for level in (0, 25, 50, 75, 100):
             y = chart.bottom() - level / 100 * chart.height()
-            painter.setPen(QPen(QColor("#223345"), 1, Qt.PenStyle.DotLine))
+            painter.setPen(QPen(QColor(BORDER), 1, Qt.PenStyle.DotLine))
             painter.drawLine(QPointF(chart.left(), y), QPointF(chart.right(), y))
-            painter.setPen(QColor("#6d859d"))
+            painter.setPen(QColor(UNSCORED))
             painter.drawText(QRectF(0, y - 7, 23, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(level))
         threshold_y = chart.bottom() - self.threshold / 100 * chart.height()
-        painter.setPen(QPen(QColor("#735d43"), 1, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(_qcolor(RISK_UNCERTAIN, 120), 1, Qt.PenStyle.DashLine))
         painter.drawLine(QPointF(chart.left(), threshold_y), QPointF(chart.right(), threshold_y))
         for fraction, label in [(0, "60s ago"), (0.25, "45s"), (0.5, "30s"), (0.75, "15s"), (1, "Now")]:
             x = chart.left() + chart.width() * fraction
-            painter.setPen(QColor("#6d859d"))
+            painter.setPen(QColor(UNSCORED))
             text_rect = QRectF(x - 24, chart.bottom() + 9, 48, 14)
             painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, label)
         now = time.time()
@@ -218,13 +259,13 @@ class RiskChart(QWidget):
         fill.lineTo(mapped[0].x(), chart.bottom())
         fill.closeSubpath()
         gradient = QLinearGradient(0, chart.top(), 0, chart.bottom())
-        gradient.setColorAt(0, QColor(105, 227, 188, 70))
-        gradient.setColorAt(1, QColor(105, 227, 188, 1))
+        gradient.setColorAt(0, _qcolor(MINT, 70))
+        gradient.setColorAt(1, _qcolor(MINT, 1))
         painter.fillPath(fill, gradient)
         painter.setPen(QPen(QColor(MINT), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.drawPath(line)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(105, 227, 188, 35))
+        painter.setBrush(_qcolor(MINT, 35))
         painter.drawEllipse(mapped[-1], 7, 7)
         painter.setBrush(QColor(MINT))
         painter.drawEllipse(mapped[-1], 3, 3)
@@ -249,9 +290,9 @@ class RiskGauge(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         size = min(self.width(), self.height()) - 20
         circle = QRectF((self.width() - size) / 2, (self.height() - size) / 2, size, size)
-        painter.setPen(QPen(QColor("#25364a"), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(QPen(QColor(BORDER), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawArc(circle, 90 * 16, -360 * 16)
-        color = "#ff8d96" if self.score >= getattr(self, "high_threshold", 75) else "#efbd77" if self.score >= getattr(self, "uncertain_threshold", 40) else MINT
+        color = RISK_HIGH if self.score >= getattr(self, "high_threshold", 75) else RISK_UNCERTAIN if self.score >= getattr(self, "uncertain_threshold", 40) else RISK_LOW
         painter.setPen(QPen(QColor(color), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         if self.score:
             painter.drawArc(circle, 90 * 16, -int(360 * 16 * self.score / 100))
@@ -276,9 +317,9 @@ class SignalMeter(QWidget):
         layout.setSpacing(6)
         top = QHBoxLayout()
         self.name_label = QLabel(name)
-        self.name_label.setStyleSheet("font-size: 11px; color: #c3d3e2;")
+        self.name_label.setStyleSheet(f"font-size: 11px; color: {mix(MUTED, TEXT, 0.5)};")
         self.value_label = QLabel("0")
-        self.value_label.setStyleSheet("font-size: 10px; color: #8fa3b8;")
+        self.value_label.setStyleSheet(f"font-size: 10px; color: {MUTED};")
         top.addWidget(self.name_label)
         top.addStretch()
         top.addWidget(self.value_label)
@@ -313,3 +354,171 @@ def section_header(title: str, subtitle: str = "") -> QWidget:
         subtitle_label.setWordWrap(True)
         layout.addWidget(subtitle_label)
     return widget
+
+
+# --- M7-B.1 shell components ------------------------------------------------
+
+class BrandMark(ShieldMark):
+    """The CipherSentry logo (cipher_shield.svg); falls back to the painted shield."""
+
+    def __init__(self, size: int = 40, parent: QWidget | None = None):
+        super().__init__(size, parent)
+        self._renderer = assets.renderer(assets.logo_svg())
+        self.setAccessibleName("CipherSentry logo")
+
+    @property
+    def uses_asset(self) -> bool:
+        return self._renderer is not None
+
+    def paintEvent(self, event) -> None:
+        if self._renderer is None:
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._renderer.render(painter, QRectF(0, 0, self.width(), self.height()))
+
+
+class NavButton(QPushButton):
+    """Checkable sidebar destination. Selection is shown by tinted background,
+    accent text colour, weight and a leading accent bar (never colour alone) and
+    exposed as a checked state. Keyboard focus is a separate full outline."""
+
+    def __init__(self, label: str, asset: str, fallback_icon: str, accent: str,
+                 description: str = "", parent: QWidget | None = None):
+        super().__init__(label, parent)
+        self.setProperty("variant", "nav")
+        self.setProperty("accent", accent)
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMinimumHeight(NAV_ITEM_HEIGHT)
+        self.setAccessibleName(label)
+        if description:
+            self.setAccessibleDescription(description)
+            self.setToolTip(description)
+        self._accent_color = ACCENTS.get(accent, TEXT)
+        self.icon_widget = Icon(fallback_icon, 20, MUTED, parent=self, asset=asset)
+        self.icon_widget.move(14, (NAV_ITEM_HEIGHT - 20) // 2)
+        self.toggled.connect(self._sync_icon)
+
+    def _sync_icon(self, checked: bool) -> None:
+        self.icon_widget.set_color(self._accent_color if checked else MUTED)
+
+    # The focus ring is shown for keyboard-originated focus only, so start-up or
+    # mouse focus never looks like a second selected destination.
+    _KEYBOARD_REASONS = (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
+                         Qt.FocusReason.ShortcutFocusReason)
+
+    def _set_keyboard_focus(self, value: bool) -> None:
+        if bool(self.property("keyboardFocus")) != value:
+            self.setProperty("keyboardFocus", value)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+
+    @property
+    def keyboard_focus(self) -> bool:
+        return bool(self.property("keyboardFocus"))
+
+    def focusInEvent(self, event) -> None:
+        self._set_keyboard_focus(event.reason() in self._KEYBOARD_REASONS)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._set_keyboard_focus(False)
+        super().focusOutEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.icon_widget.move(14, (self.height() - self.icon_widget.height()) // 2)
+
+    # Selected destinations also carry a short accent bar at the leading edge: a
+    # shape cue that does not depend on tint contrast, and that stays distinct
+    # from the full-outline keyboard focus ring.
+    SELECTION_BAR_X = 5
+    SELECTION_BAR_WIDTH = 3
+    SELECTION_BAR_INSET = 11
+
+    def selection_bar_rect(self) -> QRectF:
+        inset = self.SELECTION_BAR_INSET
+        return QRectF(self.SELECTION_BAR_X, inset, self.SELECTION_BAR_WIDTH,
+                      max(0, self.height() - 2 * inset))
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_qcolor(self._accent_color))
+        painter.drawRoundedRect(self.selection_bar_rect(), 1.5, 1.5)
+        painter.end()
+
+
+_PILL_ICON = {"info": ("info", CYAN), "planned": ("info", VIOLET),
+              "success": ("check", MINT), "warning": ("warning", RISK_UNCERTAIN)}
+
+
+class StatusPill(QFrame):
+    """Status shown as text + icon + colour together (never colour alone)."""
+
+    def __init__(self, text: str, tone: str = "info", parent: QWidget | None = None):
+        super().__init__(parent)
+        if tone not in _PILL_ICON:
+            raise ValueError(f"Unknown status tone: {tone!r}")
+        self.setObjectName("statusPill")
+        self.setProperty("tone", tone)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(9, 4, 11, 4)
+        layout.setSpacing(6)
+        asset, color = _PILL_ICON[tone]
+        layout.addWidget(Icon("info", 14, color, asset=asset))
+        self.text_label = QLabel(text)
+        self.text_label.setObjectName("statusPillText")
+        self.text_label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.text_label)
+        self.setAccessibleName(text)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+
+class EmptyState(QFrame):
+    """Card for an honest empty or not-yet-implemented state. Shows only the
+    supplied text; it never displays data, scores or progress."""
+
+    def __init__(self, title: str, body: str, *, icon: str = "info", icon_color: str = MUTED,
+                 pill: StatusPill | None = None, actions: list[QPushButton] | None = None,
+                 parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setProperty("card", True)
+        self.setObjectName("emptyState")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setSpacing(14)
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        top.addWidget(Icon("info", 30, icon_color, asset=icon))
+        if pill is not None:
+            top.addWidget(pill)
+        top.addStretch()
+        layout.addLayout(top)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("emptyTitle")
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.title_label.setWordWrap(True)
+        layout.addWidget(self.title_label)
+        self.body_label = QLabel(body)
+        self.body_label.setObjectName("emptyBody")
+        self.body_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.body_label.setWordWrap(True)
+        layout.addWidget(self.body_label)
+        self.actions = list(actions or [])
+        if self.actions:
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            for action in self.actions:
+                row.addWidget(action)
+            row.addStretch()
+            layout.addSpacing(4)
+            layout.addLayout(row)

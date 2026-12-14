@@ -19,7 +19,18 @@ from PySide6.QtWidgets import (
 from ..controller import Controller
 from ..engine import UNSCORED_LEVEL
 from ..etw_sidecar import FILE_FOUND, FILE_NOT_CHECKED
-from .widgets import Icon, RiskChart, RiskGauge, ShieldMark, SignalMeter, StatCard
+from .assets import app_icon
+from .navigation import (
+    GROUPS, PAGE_BY_INDEX, PAGE_BY_KEY, PAGES, PLANNED_DESCRIPTION, PageSpec, accent_for,
+    pages_in_stack_order, resolve_page_key,
+)
+from .theme import (
+    ACCENTS, MINT, MUTED, RISK_HIGH, RISK_LOW, RISK_UNCERTAIN, SIDEBAR_WIDTH, toast_style,
+)
+from .widgets import (
+    BrandMark, EmptyState, Icon, NavButton, RiskChart, RiskGauge, ShieldMark, SignalMeter, StatCard,
+    StatusPill,
+)
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -61,11 +72,9 @@ def row(*widgets: QWidget, stretch: bool = False) -> QHBoxLayout:
 
 
 class MainWindow(QMainWindow):
-    TITLES = [("Endpoint overview", "Understand the signals. Act on the evidence."),
-              ("Event explorer", "A traceable record of observed activity and decisions."),
-              ("Simulation lab", "Observe, explain, and contain a controlled workload."),
-              ("Settings", "Configure experimental rules and a separate response policy."),
-              ("Security alerts", "Review evidence, missing information, and response decisions.")]
+    # (title, subtitle) by stack index; kept for compatibility. Pages are
+    # identified by the stable keys in navigation.PAGES.
+    TITLES = [(page.title, page.subtitle) for page in pages_in_stack_order()]
     INDICATORS = [("frequency", "File modification frequency", 30),
                   ("entropy", "Entropy change", 35),
                   ("operations", "Repeated operations", 25),
@@ -76,6 +85,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.controller = controller
         self.setWindowTitle("CipherSentry — Behavioural Security")
+        icon = app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.resize(1480, 980)
         self.setMinimumSize(1140, 760)
         self._events_dirty = True
@@ -110,47 +122,59 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(230)
+        sidebar.setFixedWidth(SIDEBAR_WIDTH)
+        self.sidebar = sidebar
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(20, 27, 20, 22)
-        side.setSpacing(10)
-        logo = row(ShieldMark(40), label("CipherSentry", "brand"))
-        side.addLayout(logo)
-        side.addWidget(label("BEHAVIOURAL SECURITY", "eyebrow"))
-        side.addSpacing(36)
-        side.addWidget(label("WORKSPACE", "eyebrow"))
-        self.nav_buttons = []
-        for index, (name, icon_name) in enumerate([
-            ("Overview", "grid"), ("Event explorer", "activity"),
-            ("Simulation lab", "flask"), ("Settings", "settings"),
-            ("Security alerts", "shield"),
-        ]):
-            nav = button(f"    {name}", lambda checked=False, i=index: self.navigate(i), "nav")
-            nav.setCheckable(True)
-            nav.setMinimumHeight(48)
-            nav.setStyleSheet("text-align: left; padding-left: 40px;")
-            icon_widget = Icon(icon_name, 20, parent=nav)
-            icon_widget.move(15, 14)
-            side.addWidget(nav)
-            self.nav_buttons.append(nav)
+        side.setContentsMargins(14, 22, 14, 18)
+        side.setSpacing(4)
+        self.brand_mark = BrandMark(40)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        brand_text.addWidget(label("CipherSentry", "brand"))
+        brand_text.addWidget(label("FYP research prototype", "brandSubtitle"))
+        brand = QHBoxLayout()
+        brand.setContentsMargins(6, 0, 0, 0)
+        brand.setSpacing(10)
+        brand.addWidget(self.brand_mark)
+        brand.addLayout(brand_text)
+        brand.addStretch()
+        side.addLayout(brand)
+        side.addSpacing(14)
+        # Sidebar in the approved visual order; pages are addressed by stable key.
+        self.nav_by_key: dict[str, NavButton] = {}
+        for position, group in enumerate(GROUPS):
+            if position:
+                side.addSpacing(10)
+            side.addWidget(label(group.label, "navGroup"))
+            side.addSpacing(2)
+            for spec in (page for page in PAGES if page.group == group.key):
+                description = "" if spec.implemented else f"{PLANNED_DESCRIPTION} ({spec.planned_stage})"
+                nav = NavButton(spec.label, spec.icon, spec.fallback_icon, accent_for(spec), description)
+                nav.clicked.connect(lambda checked=False, key=spec.key: self.navigate(key))
+                side.addWidget(nav)
+                self.nav_by_key[spec.key] = nav
+        # Compatibility view: nav_buttons[i] is the button for stack index i
+        # (0 overview, 1 file_activity, 2 simulation, 3 settings, 4 alerts, ...).
+        self.nav_buttons = [self.nav_by_key[spec.key] for spec in pages_in_stack_order()]
         side.addStretch()
-        side.addWidget(label("RESEARCH ENVIRONMENT", "eyebrow"))
         endpoint, endpoint_layout = panel()
-        endpoint_layout.setContentsMargins(14, 14, 14, 14)
-        endpoint_layout.addWidget(label("●  Local endpoint", "bodyStrong"))
-        endpoint_layout.addWidget(label(f"{platform.system()} · Python / Qt", "muted"))
-        endpoint_layout.addWidget(label("User-mode prototype", "muted"))
+        endpoint_layout.setContentsMargins(14, 12, 14, 12)
+        endpoint_layout.setSpacing(4)
+        endpoint_layout.addLayout(row(Icon("shield", 18, MINT, asset="shield"), label("Local endpoint", "bodyStrong"),
+                                      stretch=True))
+        endpoint_layout.addWidget(label(f"{platform.system()} · User-mode", "muted"))
+        endpoint_layout.addWidget(label("Research environment", "muted"))
         side.addWidget(endpoint)
         side.addSpacing(12)
-        side.addWidget(label("FYP  /  v0.1.0", "eyebrow"))
-        side.addWidget(label("Explainable by design.", "muted"))
+        side.addWidget(label("FYP  /  v0.1.0", "versionLabel"))
         outer.addWidget(sidebar)
 
         main = QWidget()
         main_layout = QVBoxLayout(main)
         main_layout.setContentsMargins(30, 25, 30, 18)
         main_layout.setSpacing(16)
-        breadcrumb = row(label("WORKSPACE   /   ENDPOINT SECURITY", "eyebrow"))
+        self.breadcrumb = label("", "breadcrumb")
+        breadcrumb = row(self.breadcrumb)
         breadcrumb.addStretch()
         self.status_badge = label("●  Folder monitor idle", "statusBadge")
         breadcrumb.addWidget(self.status_badge)
@@ -158,8 +182,8 @@ class MainWindow(QMainWindow):
         heading = QHBoxLayout()
         heading_text = QVBoxLayout()
         heading_text.setSpacing(5)
-        self.page_title = label(self.TITLES[0][0], "title")
-        self.page_subtitle = label(self.TITLES[0][1], "subtitle")
+        self.page_title = label("", "title")
+        self.page_subtitle = label("", "subtitle")
         heading_text.addWidget(self.page_title)
         heading_text.addWidget(self.page_subtitle)
         heading.addLayout(heading_text)
@@ -171,22 +195,46 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(self.toast)
 
         self.stack = QStackedWidget()
-        for build in [self._overview, self._events_page, self._lab_page, self._settings_page, self._alerts_page]:
-            content = build()
+        builders = {"overview": self._overview, "file_activity": self._events_page,
+                    "simulation": self._lab_page, "settings": self._settings_page,
+                    "alerts": self._alerts_page}
+        self.planned_pages: dict[str, EmptyState] = {}
+        # Historical insertion order is preserved (see navigation.py).
+        for spec in pages_in_stack_order():
+            content = builders[spec.key]() if spec.implemented else self._planned_page(spec)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             scroll.setWidget(content)
-            self.stack.addWidget(scroll)
+            if self.stack.addWidget(scroll) != spec.stack_index:
+                raise RuntimeError(f"Page {spec.key!r} must be at stack index {spec.stack_index}")
         main_layout.addWidget(self.stack, 1)
-        footer = row(label("CIPHERSENTRY", "eyebrow"))
-        footer.addWidget(label("/   Local evidence. Transparent decisions.", "muted"))
+        footer = row(label("LOCAL EVIDENCE  /  TRANSPARENT DECISIONS", "footerLabel"))
         footer.addStretch()
         self.resource_label = label("", "muted")
         footer.addWidget(self.resource_label)
         main_layout.addLayout(footer)
         outer.addWidget(main, 1)
-        self.nav_buttons[0].setChecked(True)
+        self._show_page(PAGE_BY_KEY["overview"])
+
+    def _planned_page(self, spec: PageSpec) -> QWidget:
+        """Honest placeholder for a destination planned in a later M7 stage:
+        explanatory text only, no data, scores, progress or functional controls."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        actions = []
+        if spec.key == "investigation":
+            # Navigation only: these open existing pages and change nothing else.
+            actions = [button("Open File Activity", lambda: self.navigate("file_activity")),
+                       button("Open Security Alerts", lambda: self.navigate("alerts"))]
+        state = EmptyState(f"{spec.label} is not yet implemented", spec.planned_body,
+                           icon=spec.icon, icon_color=ACCENTS[accent_for(spec)],
+                           pill=StatusPill(f"PLANNED · {spec.planned_stage}", "planned"), actions=actions)
+        self.planned_pages[spec.key] = state
+        layout.addWidget(state)
+        layout.addStretch()
+        return page
 
     def _overview(self) -> QWidget:
         page = QWidget()
@@ -293,7 +341,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(activity)
 
         lab_banner = QHBoxLayout()
-        lab_banner.addWidget(Icon("flask", 22, "#69e3bc"))
+        lab_banner.addWidget(Icon("flask", 22, MINT))
         lab_banner.addWidget(label("See the decision in action", "bodyStrong"))
         lab_banner.addWidget(label("Disposable files. Alert-only by default.", "muted"))
         lab_banner.addStretch()
@@ -387,7 +435,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
         introduction, intro = panel()
-        intro.addLayout(row(Icon("flask", 26, "#69e3bc"), label("A safe place to test your hypothesis.", "heroTitle")))
+        intro.addLayout(row(Icon("flask", 26, MINT), label("A safe place to test your hypothesis.", "heroTitle")))
         intro.addWidget(label("Each run creates 60 disposable fixtures in a new lab folder. Compare a high-entropy modification burst with ordinary bulk edits or legitimate ZIP creation, then inspect the evidence behind each decision.", "subtitle", True))
         intro.addWidget(label("Only CipherSentry's verified child worker can be paused. Existing user files are never used as simulation targets.", "muted", True))
         self.lab_mode_label = label("Alert-only mode · simulations run without automatic process actions.", "bodyStrong", True)
@@ -589,12 +637,25 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return page
 
-    def navigate(self, index: int) -> None:
-        self.stack.setCurrentIndex(index)
-        self.page_title.setText(self.TITLES[index][0])
-        self.page_subtitle.setText(self.TITLES[index][1])
-        for i, nav in enumerate(self.nav_buttons):
-            nav.setChecked(index == i)
+    @property
+    def current_page_key(self) -> str:
+        return PAGE_BY_INDEX[self.stack.currentIndex()].key
+
+    def _show_page(self, spec: PageSpec) -> None:
+        self.stack.setCurrentIndex(spec.stack_index)
+        self.breadcrumb.setText(f"WORKSPACE  /  {spec.label.upper()}")
+        self.page_title.setText(spec.title)
+        self.page_subtitle.setText(spec.subtitle)
+        for key, nav in self.nav_by_key.items():
+            nav.setChecked(key == spec.key)
+
+    def navigate(self, target: str | int) -> None:
+        """Show a page by stable key (preferred) or historical stack index.
+
+        Unknown targets raise ValueError and leave the current page unchanged.
+        Navigation is presentation only and never calls a controller action.
+        """
+        self._show_page(PAGE_BY_KEY[resolve_page_key(target)])
         self._tables_dirty = True
         self.refresh_tables()
 
@@ -803,8 +864,8 @@ class MainWindow(QMainWindow):
     def refresh_tables(self) -> None:
         if self.controller._closed:
             return
-        page = self.stack.currentIndex()
-        if page in {0, 1}:
+        page = self.current_page_key
+        if page in {"overview", "file_activity"}:
             if self._events_dirty:
                 # Persisted assessments are immutable. Only new evidence needs
                 # another query; resource ticks and search reuse this bounded cache.
@@ -812,7 +873,7 @@ class MainWindow(QMainWindow):
                 self._events_dirty = False
                 self._filters_dirty = True
             records = self._event_records
-            if page == 0:
+            if page == "overview":
                 shown = records[:4]
                 snapshot = tuple(record["id"] for record in shown)
                 if self._table_snapshots.get(self.overview_table) != snapshot:
@@ -995,7 +1056,7 @@ class MainWindow(QMainWindow):
                     if j == 0:
                         item.setData(Qt.ItemDataRole.UserRole, record)
                     if j == 4:
-                        item.setForeground(QColor({"High": "#ff9398", "Uncertain": "#f0c978", "Elevated": "#f0c978", "Low": "#69e3bc"}.get(record["level"], "#8fa3b8")))
+                        item.setForeground(QColor({"High": RISK_HIGH, "Uncertain": RISK_UNCERTAIN, "Elevated": RISK_UNCERTAIN, "Low": RISK_LOW}.get(record["level"], MUTED)))
                     table.setItem(i, j, item)
             table._event_ids = tuple(record["id"] for record in records)
             if selected_id in rows_by_id:
@@ -1074,7 +1135,7 @@ class MainWindow(QMainWindow):
 
     def show_message(self, text: str, error: bool = False) -> None:
         self.toast.setText(text)
-        self.toast.setStyleSheet("color: #ffadb0; background: #30212c; border-radius: 8px; padding: 11px;" if error else "color: #a9eed5; background: #142d2c; border-radius: 8px; padding: 11px;")
+        self.toast.setStyleSheet(toast_style(error))
         self.toast.show()
 
     def closeEvent(self, event: QCloseEvent) -> None:
