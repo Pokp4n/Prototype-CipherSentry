@@ -243,6 +243,23 @@ QFrame#signalMeter:focus { border: 2px solid $mint; }
 QLabel#meterDetail { color: $muted; background: $raised; border-radius: 6px; padding: 7px 9px; }
 QLabel#emptyTitle { font-family: $shell_font; font-size: 20px; font-weight: 600; }
 QLabel#emptyBody { color: $muted; font-size: 13px; }
+/* M7-B.3 File Activity and Security Alerts record presentation. */
+QLabel#detailTitle { font-family: $shell_font; font-size: 20px; font-weight: 600; }
+QLabel#detailHeading { font-family: $shell_font; font-size: 14px; font-weight: 600; }
+QLabel#detailBody { color: $muted; font-size: 12px; }
+QLabel#missingHeading { color: $uncertain; font-family: $shell_font; font-size: 13px; font-weight: 600; }
+QLabel#kvLabel { color: $muted; font-size: 11px; }
+QLabel#kvValue { color: $text; font-size: 12px; }
+QTextEdit#kvValue { color: $text; font-size: 12px; background: transparent; border: none; padding: 0; }
+QLabel#privacyNote { color: $muted; font-size: 11px; }
+/* M7-B.3 UX refinement: selected-record strip (stacked layout) and the alert score caption. */
+QLabel#selectedStrip { color: $text; font-size: 12px; }
+QLabel#scoreCaption { color: $muted; font-size: 11px; }
+QLabel#alertScore { font-family: $shell_font; font-size: 24px; font-weight: 650; }
+QLabel#alertScore[tone="danger"] { color: $high; }
+QLabel#alertScore[tone="warning"] { color: $uncertain; }
+QLabel#alertScore[tone="success"] { color: $mint; }
+QLabel#alertScore[tone="neutral"] { color: $muted; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background: $input_bg;
     border: 1px solid $control_border;
@@ -265,14 +282,18 @@ QProgressBar::chunk { background: $mint; border-radius: 3px; }
 QTableWidget, QTableView {
     background: transparent;
     alternate-background-color: $alt_row;
-    border: none;
-    border-radius: 0;
+    /* M7-B.3: a transparent 2px border reserves space for the keyboard focus ring. */
+    border: 2px solid transparent;
+    border-radius: 6px;
     gridline-color: $grid;
     selection-background-color: $mint_select;
     selection-color: $text;
     outline: 0;
 }
 QTableWidget::item, QTableView::item { border-bottom: 1px solid $grid; padding: 7px 9px; }
+QSplitter::handle { background: transparent; }   /* native styles otherwise paint a dark bar */
+/* Keyboard focus (mint ring, as for B.1 controls) is distinct from the selected row (mint tint). */
+QTableWidget:focus, QTableView:focus { border: 2px solid $mint; }
 QTableWidget::item:selected, QTableView::item:selected { background: $mint_select; }
 QHeaderView::section {
     background: $surface;

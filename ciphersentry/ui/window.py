@@ -7,13 +7,13 @@ from pathlib import Path, PureWindowsPath
 import platform
 import time
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
-from PySide6.QtGui import QColor, QCloseEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QItemSelectionModel, QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QCloseEvent, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QProgressBar, QPushButton, QScrollArea, QSpinBox,
-    QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+    QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from ..controller import Controller
@@ -25,6 +25,13 @@ from .explanations import (
     SCORE_NOTE, assessment_source, files_observed_text, is_start_failure, policy_text, recorded_threshold,
     response_text,
 )
+from .history import (
+    ALERT_PLACEHOLDER_BODY, ALERT_PLACEHOLDER_TITLE, ALERTS_PRIVACY_NOTE, COUNT_CAPTIONS, EVENT_PLACEHOLDER,
+    EXPORT_NOTE, EXPORT_TOOLTIP, INVESTIGATION_NOTE, NO_ALERTS, NO_EVENTS_BODY, NO_EVENTS_TITLE, NO_MATCH_BODY,
+    NO_MATCH_TITLE, PRIVACY_NOTE, RECORDED_DETAILS, REVIEW_NOTE, SCORE_CAPTION, SELECTED_PREFIX, SUPPLEMENTARY_NOTE,
+    TECHNICAL_RECORD_NOTE, VIEW_EVIDENCE, AlertView, EventRecordView, display_path, display_text, format_time,
+    search_text,
+)
 from .navigation import (
     GROUPS, PAGE_BY_INDEX, PAGE_BY_KEY, PAGES, PLANNED_DESCRIPTION, PageSpec, accent_for,
     pages_in_stack_order, resolve_page_key,
@@ -33,8 +40,8 @@ from .theme import (
     ACCENTS, MINT, MUTED, RISK_HIGH, RISK_LOW, RISK_UNCERTAIN, SIDEBAR_WIDTH, toast_style,
 )
 from .widgets import (
-    BrandMark, ChartLegend, EmptyState, Icon, NavButton, RiskChart, RiskGauge, ShieldMark, SignalMeter,
-    StatCard, StatusPill,
+    BrandMark, ChartLegend, EmptyState, EvidenceBar, Icon, KeyValueList, NavButton, RiskChart, RiskGauge,
+    ShieldMark, SignalMeter, StatCard, StatusPill,
 )
 
 
@@ -104,6 +111,9 @@ class MainWindow(QMainWindow):
         self._tables_dirty = True
         self._filters_dirty = True
         self._alert_snapshot = None
+        self._store_counts: dict[str, int] = {}
+        self._event_detail_id = None
+        self._alert_detail_key = None
         self._last_chart_sample = 0.0
         self._last_chart_score = _NO_SAMPLE
         # Overview display memory only (M7-B.2): never persisted or sent to the controller.
@@ -416,6 +426,7 @@ class MainWindow(QMainWindow):
     def _event_table(self, compact=False) -> QTableWidget:
         table = QTableWidget(0, 5)
         table.setHorizontalHeaderLabels(["TIME", "PROCESS / SOURCE", "FILE", "OPERATION", "RISK"])
+        table.setAccessibleName("Recent activity records" if compact else "Activity records")
         table.verticalHeader().setVisible(False)
         table.setShowGrid(False)
         table.setAlternatingRowColors(False)
@@ -426,10 +437,22 @@ class MainWindow(QMainWindow):
         # painting is disabled. Give short columns stable, user-adjustable widths.
         table.setWordWrap(False)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        metrics = table.fontMetrics()
+        # M7-B.3 (L-B2-7): short columns must fit their header label as well as their
+        # cells. Fonts as styled by the theme: cells 12px, header sections 10px
+        # semibold, each with 9px horizontal padding; measure with the polished theme
+        # font family, not the platform default.
+        table.ensurePolished()
+        body_font = QFont(table.font())
+        body_font.setPixelSize(12)
+        header_font = QFont(table.font())
+        header_font.setPixelSize(10)
+        header_font.setWeight(QFont.Weight.DemiBold)
+        metrics, header_metrics = QFontMetrics(body_font), QFontMetrics(header_font)
+        labels = ["TIME", "PROCESS / SOURCE", "FILE", "OPERATION", "RISK"]
         for column, sample in [(0, "00:00:00"), (1, "Unattributed activity"),
-                               (3, "OPERATION"), (4, "100  Uncertain")]:
-            table.setColumnWidth(column, metrics.horizontalAdvance(sample) + 30)
+                               (3, "Modified"), (4, "100  Uncertain")]:
+            width = max(metrics.horizontalAdvance(sample), header_metrics.horizontalAdvance(labels[column]))
+            table.setColumnWidth(column, width + 2 * 9 + 10)
         table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         table.verticalHeader().setDefaultSectionSize(38)
         table.setMinimumHeight(175 if compact else 390)
@@ -439,10 +462,27 @@ class MainWindow(QMainWindow):
         return table
 
     def _events_page(self) -> QWidget:
+        # Re-fits the stacked evidence panel once the event loop has applied new widths (UX7).
+        self._detail_fit_timer = QTimer(self)
+        self._detail_fit_timer.setSingleShot(True)
+        self._detail_fit_timer.setInterval(0)
+        self._detail_fit_timer.timeout.connect(self._fit_event_detail)
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
+        # M7-B.3: counts state their scope (whole history or the bounded latest 500).
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        self.activity_stored_card = StatCard("Stored events", "0", COUNT_CAPTIONS["stored_events"], "file",
+                                             asset="file_activity", compact=True)
+        self.activity_suspicious_card = StatCard("Suspicious assessments", "0", COUNT_CAPTIONS["suspicious"],
+                                                 "activity", asset="warning", compact=True)
+        self.activity_unscored_card = StatCard("Unscored", "0", COUNT_CAPTIONS["unscored"], "activity", asset="info",
+                                               compact=True)
+        for card_widget in (self.activity_stored_card, self.activity_suspicious_card, self.activity_unscored_card):
+            cards.addWidget(card_widget, 1)
+        layout.addLayout(cards)
         filters = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search file paths, processes, or operations…")
@@ -453,15 +493,57 @@ class MainWindow(QMainWindow):
         self.risk_filter.currentTextChanged.connect(self.mark_tables_dirty)
         filters.addWidget(self.search, 1)
         filters.addWidget(self.risk_filter)
-        filters.addWidget(button("Export JSON / CSV", self.export_evidence))
-        layout.addLayout(filters)
+        # UX3: same export as the shell's "Export evidence"; the note sits beside the button it qualifies.
+        self.activity_export_button = button("Export JSON / CSV", self.export_evidence)
+        self.activity_export_button.setToolTip(EXPORT_TOOLTIP)
+        self.activity_export_button.setAccessibleDescription(EXPORT_TOOLTIP)
+        filters.addWidget(self.activity_export_button)
+        filters_block = QVBoxLayout()
+        filters_block.setSpacing(6)
+        filters_block.addLayout(filters)
+        filters_block.addWidget(label(EXPORT_NOTE, "privacyNote", True))
+        layout.addLayout(filters_block)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(14)
         card, inner = panel()
-        self.event_count_label = label("Observed events", "sectionTitle")
-        inner.addWidget(self.event_count_label)
-        inner.addWidget(label("Latest 500 records · double-click a row to inspect its evidence and explanation", "muted", True))
+        self.event_count_label = label("Activity records", "sectionTitle")
+        # UX4: in the stacked layout only, show what is selected and an explicit way to reach it.
+        self.selected_strip = label("", "selectedStrip")
+        self.selected_strip.setAccessibleName("Selected record")
+        self.view_evidence_button = button(VIEW_EVIDENCE, self.view_selected_evidence)
+        self.view_evidence_button.setAccessibleName("View selected evidence")
+        self.view_evidence_button.setAccessibleDescription("Scrolls to the selected record's stored evidence below.")
+        self.selected_strip.hide()
+        self.view_evidence_button.hide()
+        header = row(self.event_count_label)
+        header.addStretch()
+        header.addWidget(self.selected_strip)
+        header.addWidget(self.view_evidence_button)
+        inner.addLayout(header)
+        inner.addWidget(label("Latest 500 stored events · display limit · select a row for its stored evidence; "
+                              "double-click or press Enter for the full technical record", "muted", True))
         self.events_table = self._event_table()
+        self.events_table.setMinimumWidth(460)
+        # UX8: Tab/Shift+Tab leave the table (Qt's default moved between cells and never left it);
+        # arrow keys still move between rows and cells, Enter still opens the technical record.
+        self.events_table.setTabKeyNavigation(False)
+        self.events_table.itemSelectionChanged.connect(self._show_selected_event)
+        self.events_table.installEventFilter(self)
         inner.addWidget(self.events_table, 1)
-        layout.addWidget(card, 1)
+        self.clear_filters_button = button("Clear filters", self.clear_event_filters)
+        self.events_empty = EmptyState(NO_MATCH_TITLE, NO_MATCH_BODY, icon="file_activity",
+                                       actions=[self.clear_filters_button])
+        self.events_empty.setMinimumHeight(390)
+        self.events_empty.layout().addStretch()   # keep the text and Clear filters at the top
+        self.events_empty.hide()
+        inner.addWidget(self.events_empty, 1)
+        splitter.addWidget(card)
+        splitter.addWidget(self._event_detail_panel())
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 1)
+        self.activity_splitter = splitter
+        layout.addWidget(splitter, 1)
         actions, actions_layout = panel()
         actions_layout.addWidget(label("Response audit", "sectionTitle"))
         self.actions_label = label("No response actions recorded.", "muted", True)
@@ -490,7 +572,229 @@ class MainWindow(QMainWindow):
         self.etw_candidate_table.setMinimumHeight(210)
         etw_layout.addWidget(self.etw_candidate_table)
         layout.addWidget(etw_panel)
+        # UX8: keyboard order follows the reading order of the refined layout.
+        for first, second in ((self.search, self.risk_filter), (self.risk_filter, self.activity_export_button),
+                              (self.activity_export_button, self.events_table),
+                              (self.events_table, self.view_evidence_button),
+                              (self.view_evidence_button, self.technical_record_button)):
+            QWidget.setTabOrder(first, second)
         return page
+
+    def _event_detail_panel(self) -> QWidget:
+        """Read-only side panel for the selected stored record (M7-B.3)."""
+        card, inner = panel()
+        card.setMinimumWidth(300)
+        card.setAccessibleName("Selected evidence")
+        # UX6: the established technical-record action sits in the panel header, outside the
+        # scrolling body, so it is visible whenever a record is selected.
+        self.technical_record_button = button("Open technical record", self.open_selected_technical_record)
+        self.technical_record_button.setAccessibleDescription(
+            "Opens the original stored record, shown as recorded with full paths.")
+        self.technical_record_button.hide()
+        heading = row(label("Selected evidence", "sectionTitle"))
+        heading.addStretch()
+        heading.addWidget(self.technical_record_button)
+        inner.addLayout(heading)
+        self.event_detail_placeholder = label(EVENT_PLACEHOLDER, "muted", True)
+        inner.addWidget(self.event_detail_placeholder)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 6, 0)
+        body_layout.setSpacing(10)
+        self.event_detail_title = label("", "detailTitle", True)
+        self.event_detail_title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # A long file name must not widen the panel; the full path row below wraps.
+        self.event_detail_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.event_detail_pill = StatusPill("", "neutral")
+        self.event_detail_happened = label("", "detailBody", True)
+        # UX3: summary first (path, operation, source, writer), then what is missing, then the
+        # remaining recorded measurements. Every stored row is still shown, in recorded order.
+        self.event_detail_rows = KeyValueList()
+        self.event_detail_rows.setAccessibleName("Key facts")
+        self.event_detail_more = KeyValueList()
+        self.event_detail_more.setAccessibleName(RECORDED_DETAILS)
+        self.event_detail_missing = label("", "detailBody", True)
+        self.event_detail_response = KeyValueList()
+        self.event_detail_supplementary = KeyValueList()
+        body_layout.addWidget(self.event_detail_title)
+        body_layout.addLayout(row(self.event_detail_pill, stretch=True))
+        body_layout.addWidget(label("What happened?", "detailHeading"))
+        body_layout.addWidget(self.event_detail_happened)
+        body_layout.addWidget(self.event_detail_rows)
+        body_layout.addWidget(label("Missing evidence", "missingHeading"))
+        body_layout.addWidget(self.event_detail_missing)
+        body_layout.addWidget(label(RECORDED_DETAILS, "detailHeading"))
+        body_layout.addWidget(self.event_detail_more)
+        body_layout.addWidget(label("Recorded response", "detailHeading"))
+        body_layout.addWidget(self.event_detail_response)
+        body_layout.addWidget(label("Supplementary evidence", "detailHeading"))
+        body_layout.addWidget(self.event_detail_supplementary)
+        body_layout.addWidget(label(SUPPLEMENTARY_NOTE, "privacyNote", True))
+        body_layout.addWidget(label(INVESTIGATION_NOTE, "privacyNote", True))
+        body_layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(body)
+        scroll.hide()
+        self.event_detail_scroll = scroll
+        self.event_detail_body = body
+        inner.addWidget(scroll, 1)
+        inner.addStretch()
+        inner.addWidget(label(PRIVACY_NOTE, "privacyNote", True))
+        self.event_detail_card = card
+        return card
+
+    # Below this window width the evidence panel sits under the activity table, so the
+    # five columns keep readable widths (minimum supported size 1140 x 760).
+    ACTIVITY_SIDE_BY_SIDE_WIDTH = 1300
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._arrange_activity()
+
+    # Stacked layout only: the table needs less reserved height, because the evidence follows it.
+    ACTIVITY_TABLE_MIN = {True: 390, False: 300}
+
+    def _arrange_activity(self) -> None:
+        splitter = getattr(self, "activity_splitter", None)
+        if splitter is None:
+            return
+        side_by_side = self.width() >= self.ACTIVITY_SIDE_BY_SIDE_WIDTH
+        wanted = Qt.Orientation.Horizontal if side_by_side else Qt.Orientation.Vertical
+        if splitter.orientation() != wanted:
+            splitter.setOrientation(wanted)
+            self.events_table.setMinimumHeight(self.ACTIVITY_TABLE_MIN[side_by_side])
+            self.events_empty.setMinimumHeight(self.ACTIVITY_TABLE_MIN[side_by_side])
+            self._update_selection_strip()
+        self._detail_fit_timer.start()
+
+    def _activity_stacked(self) -> bool:
+        return self.activity_splitter.orientation() == Qt.Orientation.Vertical
+
+    def _update_selection_strip(self) -> None:
+        """UX4: a visible summary of the selection and an explicit "View selected evidence"
+        control, in the stacked layout only. Selecting a row never scrolls the page."""
+        record_shown = self._event_detail_id is not None and self.event_detail_scroll.isVisibleTo(self)
+        visible = record_shown and self._activity_stacked()
+        if visible:
+            text = (f"{SELECTED_PREFIX} {self.event_detail_title.text()}  ·  "
+                    f"{self.event_detail_pill.text_label.text()}")
+            self.selected_strip.setText(self.selected_strip.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideMiddle, 420))
+            self.selected_strip.setToolTip(text)
+            self.selected_strip.setAccessibleDescription(text)
+        self.selected_strip.setVisible(visible)
+        self.view_evidence_button.setVisible(visible)
+
+    def view_selected_evidence(self) -> None:
+        """Scroll the page to the selected evidence, only on this explicit request, and move
+        keyboard focus to its first action."""
+        if self._selected_event_record() is None:
+            return
+        area = self.stack.currentWidget()
+        if isinstance(area, QScrollArea) and area.widget() is not None:
+            self._fit_event_detail()
+            top = self.event_detail_card.mapTo(area.widget(), QPoint(0, 0)).y()
+            area.verticalScrollBar().setValue(max(0, top - 8))
+        self.technical_record_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _fit_event_detail(self) -> None:
+        """UX7: stacked, the evidence panel grows to its content so only the page scrolls;
+        side by side, it keeps its own scroll area beside the table."""
+        scroll = self.event_detail_scroll
+        if not self._activity_stacked() or not scroll.isVisibleTo(self):
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll.setMinimumHeight(0)
+            scroll.setMaximumHeight(16777215)
+            return
+        body = self.event_detail_body
+        width = scroll.viewport().width()
+        height = body.heightForWidth(width) if body.hasHeightForWidth() else -1
+        height = max(height, body.minimumSizeHint().height())
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        if scroll.height() != height or scroll.minimumHeight() != height:
+            scroll.setFixedHeight(height)
+
+    @staticmethod
+    def _selected_row(table: QTableWidget) -> int | None:
+        """UXR-4: the one row the user sees highlighted, or None when no row or more than one row
+        is selected. Assistive-technology selection (Qt's accessibility selection interface, used by
+        Windows UI Automation) changes the selection without moving Qt's current cell, so the
+        highlighted row, never the current cell, decides which record is shown and acted on."""
+        model = table.selectionModel()
+        if model is None:
+            return None
+        rows = {index.row() for index in model.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        row = rows.pop()
+        return row if table.item(row, 0) is not None else None
+
+    @staticmethod
+    def _follow_selected_row(table: QTableWidget, row: int | None) -> None:
+        """UXR-4: keep Qt's current cell on the highlighted row (selection unchanged), so keyboard
+        navigation continues from the record the user sees."""
+        if row is not None and table.currentRow() != row:
+            index = table.model().index(row, max(table.currentColumn(), 0))
+            table.selectionModel().setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+    def _selected_event_record(self) -> dict | None:
+        row = self._selected_row(self.events_table)
+        return self.events_table.item(row, 0).data(Qt.ItemDataRole.UserRole) if row is not None else None
+
+    def _show_selected_event(self) -> None:
+        """Show the selected record's stored evidence; no selection shows the placeholder only."""
+        self._follow_selected_row(self.events_table, self._selected_row(self.events_table))
+        record = self._selected_event_record()
+        if record is None:
+            self._event_detail_id = None
+            self.event_detail_scroll.hide()
+            self.technical_record_button.hide()
+            self.event_detail_placeholder.show()
+            self._update_selection_strip()
+            self._detail_fit_timer.start()
+            return
+        if self._event_detail_id == record["id"] and self.event_detail_scroll.isVisibleTo(self):
+            return
+        view = EventRecordView.from_record(record)
+        self._event_detail_id = record["id"]
+        self.event_detail_title.setText(view.filename)
+        self.event_detail_title.setToolTip(view.path)
+        self.event_detail_pill.set_status(view.pill, view.tone)
+        self.event_detail_happened.setText(view.what_happened)
+        self.event_detail_rows.set_rows(view.summary_rows)
+        self.event_detail_missing.setText("\n".join(f"• {item}" for item in view.missing))
+        self.event_detail_more.set_rows(view.detail_rows)
+        self.event_detail_response.set_rows(view.response)
+        self.event_detail_supplementary.set_rows(view.supplementary)
+        self.event_detail_placeholder.hide()
+        self.event_detail_scroll.show()
+        self.technical_record_button.show()
+        self._update_selection_strip()
+        self._fit_event_detail()
+        self._detail_fit_timer.start()     # once more after the new rows have their final widths
+
+    def open_selected_technical_record(self) -> None:
+        row = self._selected_row(self.events_table)                 # UXR-4: the highlighted record
+        if row is not None:
+            self.show_event_details(self.events_table, row)
+
+    def clear_event_filters(self) -> None:
+        self.search.clear()
+        self.risk_filter.setCurrentIndex(0)
+        self.mark_tables_dirty()
+        self.refresh_tables()
+
+    def eventFilter(self, watched, event) -> bool:
+        # Enter / Return on the activity table opens the selected technical record.
+        if (watched is getattr(self, "events_table", None) and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and self._selected_event_record() is not None):
+            self.open_selected_technical_record()
+            return True
+        return super().eventFilter(watched, event)
 
     def _lab_page(self) -> QWidget:
         page = QWidget()
@@ -668,37 +972,172 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
-        intro, intro_layout = panel()
-        intro_layout.addWidget(label("Review activity before deciding how to respond.", "heroTitle"))
-        intro_layout.addWidget(label("High risk means the configured rules found ransomware-like activity. It is not a confirmed malware classification. Acknowledgement records that you reviewed an alert; it does not release a worker or mark a process safe.", "muted", True))
-        layout.addWidget(intro)
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        self.alert_open_card = StatCard("Open alerts", "0", COUNT_CAPTIONS["open_alerts"], "activity",
+                                        asset="security_alerts", compact=True)
+        self.alert_high_card = StatCard("High alerts", "0", COUNT_CAPTIONS["high_alerts"], "activity", asset="warning",
+                                        compact=True)
+        self.alert_reviewed_card = StatCard("Reviewed", "0", COUNT_CAPTIONS["reviewed"], "check", asset="check",
+                                            compact=True)
+        for card_widget in (self.alert_open_card, self.alert_high_card, self.alert_reviewed_card):
+            cards.addWidget(card_widget, 1)
+        layout.addLayout(cards)
+        body = QHBoxLayout()
+        body.setSpacing(16)
         card, inner = panel()
-        self.alert_count_label = label("Security alerts", "sectionTitle")
+        # R2: 40 px moved from the detail panel (440 → 400) so the concise SOURCE label stays readable
+        # at 1140 × 760 even when a legacy "Elevated (legacy)" row widens the RISK column. Sized from
+        # native Windows captures (Segoe UI at 125 %), which measure wider than offscreen rendering.
+        card.setMinimumWidth(420)
+        inner.addWidget(label("Alert history", "sectionTitle"))
+        self.alert_count_label = label("Latest 0 alerts shown", "muted", True)
         inner.addWidget(self.alert_count_label)
-        self.alerts_table = QTableWidget(0, 6)
-        self.alerts_table.setHorizontalHeaderLabels(["TIME", "SOURCE / PROCESS", "RISK", "REASON", "RESPONSE", "STATUS"])
+        self.alerts_table = QTableWidget(0, 4)
+        self.alerts_table.setHorizontalHeaderLabels(["TIME", "RISK", "SOURCE", "STATUS"])
+        self.alerts_table.setAccessibleName("Alert history")
+        self.alerts_table.setTabKeyNavigation(False)                   # UX8: Tab leaves the table
         self.alerts_table.verticalHeader().setVisible(False)
         self.alerts_table.setShowGrid(False)
+        self.alerts_table.setWordWrap(False)
         self.alerts_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.alerts_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.alerts_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.alerts_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.alerts_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.alerts_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.alerts_table.verticalHeader().setDefaultSectionSize(42)
-        self.alerts_table.setMinimumHeight(280)
+        self.alerts_table.setMinimumHeight(280)       # UX7: was 420; rows still fill the panel
         self.alerts_table.itemSelectionChanged.connect(self.show_selected_alert)
-        inner.addWidget(self.alerts_table)
+        inner.addWidget(self.alerts_table, 1)
+        self.alerts_empty_label = label(NO_ALERTS, "muted", True)
+        self.alerts_empty_label.hide()
+        inner.addWidget(self.alerts_empty_label)
+        inner.addStretch()
+        body.addWidget(card, 2)
+
+        detail, detail_layout = panel()
+        detail.setMinimumWidth(400)
+        detail.setAccessibleName("Selected alert")
+        detail_layout.addWidget(label("Selected alert", "sectionTitle"))
+        self.alert_placeholder_title = label(ALERT_PLACEHOLDER_TITLE, "detailTitle")
+        self.alert_placeholder_body = label(ALERT_PLACEHOLDER_BODY, "muted", True)
+        detail_layout.addWidget(self.alert_placeholder_title)
+        detail_layout.addWidget(self.alert_placeholder_body)
+        self.alert_header = QWidget()
+        header_layout = QVBoxLayout(self.alert_header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(8)
+        self.alert_title = label("", "detailTitle", True)
+        self.alert_score_label = label("", "alertScore")
+        self.alert_score_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        # UX5: what the number means, next to the number.
+        self.alert_score_caption = label(SCORE_CAPTION, "scoreCaption", True)
+        self.alert_score_caption.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.alert_score_caption.setMaximumWidth(170)
+        score = QVBoxLayout()
+        score.setSpacing(2)
+        score.addWidget(self.alert_score_label)
+        score.addWidget(self.alert_score_caption)
+        title_row = row(self.alert_title)
+        title_row.addLayout(score)
+        title_row.setStretch(0, 1)
+        header_layout.addLayout(title_row)
+        # UX5: status, source, certainty, policy and next step from the recorded fields.
+        self.alert_glance = KeyValueList()
+        self.alert_glance.setAccessibleName("Alert at a glance")
+        header_layout.addWidget(self.alert_glance)
+        self.alert_header.hide()
+        detail_layout.addWidget(self.alert_header)
+        # UX6: the established acknowledgement action, above the tabs; behaviour unchanged.
+        self.acknowledge_button = button("Mark as reviewed", self.acknowledge_selected_alert, "primary")
+        self.acknowledge_button.setEnabled(False)
+        self.acknowledge_button.setAccessibleDescription(REVIEW_NOTE)
+        self.alert_review_note = label(REVIEW_NOTE, "privacyNote", True)
+        action_row = row(self.acknowledge_button, self.alert_review_note)
+        action_row.setStretch(1, 1)
+        action_row.setAlignment(self.acknowledge_button, Qt.AlignmentFlag.AlignTop)
+        detail_layout.addLayout(action_row)
+
+        self.alert_tabs = QTabWidget()
+        self.alert_tabs.setAccessibleName("Alert details")
+        self.alert_tabs.setMinimumHeight(320)          # UX7: was 420
+        explanation = QWidget()
+        self.alert_explanation_layout = QVBoxLayout(explanation)
+        self.alert_explanation_layout.setContentsMargins(14, 12, 14, 12)
+        self.alert_explanation_layout.setSpacing(6)
+        self.alert_tabs.addTab(self._scrolling(explanation), "Explanation")
+        evidence = QWidget()
+        evidence_layout = QVBoxLayout(evidence)
+        evidence_layout.setContentsMargins(14, 12, 14, 12)
+        evidence_layout.setSpacing(10)
+        self.alert_evidence_bars = QVBoxLayout()
+        self.alert_evidence_bars.setSpacing(8)
+        evidence_layout.addLayout(self.alert_evidence_bars)
+        evidence_layout.addWidget(label("Process context is descriptive only. The score is a heuristic out of 100, "
+                                        "not a probability. Values are shown as recorded; nothing is re-scored.",
+                                        "privacyNote", True))
+        evidence_layout.addWidget(label("Recorded evidence (full text)", "detailHeading"))
         self.alert_details = QTextEdit()
         self.alert_details.setReadOnly(True)
-        self.alert_details.setMinimumHeight(210)
+        # UX7: sized to its text, so the tab's scroll area is the only scroll inside the tab.
+        self.alert_details.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.alert_details.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.alert_details.document().documentLayout().documentSizeChanged.connect(self._fit_alert_details)
+        self._fit_alert_details()
+        self.alert_details.setAccessibleName("Recorded evidence")
         self.alert_details.setPlaceholderText("Select an alert to inspect evidence and the reason for its response.")
-        inner.addWidget(self.alert_details)
-        self.acknowledge_button = button("Acknowledge selected alert", self.acknowledge_selected_alert, "primary")
-        self.acknowledge_button.setEnabled(False)
-        inner.addLayout(row(self.acknowledge_button, stretch=True))
-        layout.addWidget(card)
-        layout.addStretch()
+        evidence_layout.addWidget(self.alert_details)
+        self.alert_tabs.addTab(self._scrolling(evidence), "Evidence")
+        response = QWidget()
+        response_layout = QVBoxLayout(response)
+        response_layout.setContentsMargins(14, 12, 14, 12)
+        response_layout.setSpacing(10)
+        response_layout.addWidget(label("Recorded response", "detailHeading"))
+        self.alert_response_rows = KeyValueList()
+        response_layout.addWidget(self.alert_response_rows)
+        self.alert_source_note = label("", "privacyNote", True)
+        response_layout.addWidget(self.alert_source_note)
+        response_layout.addWidget(label("Recorded policy (audit only)", "detailHeading"))
+        self.alert_policy_rows = KeyValueList()
+        response_layout.addWidget(self.alert_policy_rows)
+        response_layout.addWidget(label("Recorded for audit only; it is not used to permit or perform any action.",
+                                        "privacyNote", True))
+        response_layout.addStretch()
+        self.alert_tabs.addTab(self._scrolling(response), "Response")
+        self.alert_tabs.hide()
+        detail_layout.addWidget(self.alert_tabs, 1)
+        detail_layout.addWidget(label(INVESTIGATION_NOTE, "privacyNote", True))
+        detail_layout.addWidget(label(ALERTS_PRIVACY_NOTE, "privacyNote", True))   # R1: page-specific
+        body.addWidget(detail, 3)
+        layout.addLayout(body, 1)
+        QWidget.setTabOrder(self.alerts_table, self.acknowledge_button)            # UX8
+        QWidget.setTabOrder(self.acknowledge_button, self.alert_tabs)
         return page
+
+    def _fit_alert_details(self, _size=None) -> None:
+        edit = self.alert_details
+        height = int(edit.document().size().height()) + 2 * edit.frameWidth() + 4
+        edit.setFixedHeight(max(64, height))
+
+    @staticmethod
+    def _scrolling(widget: QWidget) -> QScrollArea:
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidget(widget)
+        return area
+
+    @staticmethod
+    def _clear_layout(layout) -> None:
+        # Hide and detach at once: deleteLater alone leaves the old widgets painted
+        # (overlapping the new ones) until the event loop runs the deferred delete.
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
 
     @property
     def current_page_key(self) -> str:
@@ -1032,6 +1471,9 @@ class MainWindow(QMainWindow):
                 self._event_records = self.controller.store.recent_events(500)
                 self._events_dirty = False
                 self._filters_dirty = True
+                # Scope: the latest 500 cached records only (no whole-history unscored count exists).
+                self.activity_unscored_card.set_value(
+                    f"{sum(record['level'] == UNSCORED_LEVEL for record in self._event_records):,}")
             records = self._event_records
             if page == "overview":
                 shown = records[:4]
@@ -1049,16 +1491,28 @@ class MainWindow(QMainWindow):
                     risk = UNSCORED_LEVEL
                 snapshot = (tuple(record["id"] for record in records), query, risk)
                 if self._filters_dirty or self._table_snapshots.get(self.events_table) != snapshot:
+                    # Search matches the original stored fields (unchanged) and, in addition,
+                    # the displayed %USERPROFILE% form of the path (M7-B.3).
                     filtered = [record for record in records
                                 if (risk == "All risk levels" or record["level"] == risk)
-                                and (not query or query in " ".join(str(record.get(key, "")) for key in ["path", "process_name", "operation", "source"]).casefold())]
+                                and (not query or query in search_text(record))]
                     # Different filter text may still select exactly the same rows.
                     visible_ids = tuple(record["id"] for record in filtered)
                     if getattr(self.events_table, "_event_ids", None) != visible_ids:
-                        self._populate_table(self.events_table, filtered)
+                        self._populate_table(self.events_table, filtered, display_path)
                     self._table_snapshots[self.events_table] = snapshot
                     self._filters_dirty = False
-                    self.event_count_label.setText(f"Observed events  ·  {len(filtered)} shown")
+                    self.event_count_label.setText(f"Activity records  ·  {len(filtered)} shown")
+                    if not records:
+                        self.events_empty.title_label.setText(NO_EVENTS_TITLE)
+                        self.events_empty.body_label.setText(NO_EVENTS_BODY)
+                    else:
+                        self.events_empty.title_label.setText(NO_MATCH_TITLE)
+                        self.events_empty.body_label.setText(NO_MATCH_BODY)
+                    self.clear_filters_button.setVisible(bool(records))
+                    self.events_table.setVisible(bool(filtered))
+                    self.events_empty.setVisible(not filtered)
+                    self._show_selected_event()
         if not self._tables_dirty:
             return
         self._tables_dirty = False
@@ -1073,10 +1527,15 @@ class MainWindow(QMainWindow):
                     detail = f"{summary['scenario']} · {summary['status']} · {summary['completed']} files changed"
                 except (ValueError, KeyError):
                     detail = "Experiment finished"
-            lines.append(f"{when}  ·  {action['action'].replace('_', ' ')}  —  {detail[:200]}")
+            lines.append(f"{when}  ·  {action['action'].replace('_', ' ')}  —  {display_text(detail[:200])}")
         self.actions_label.setText("\n".join(lines) if lines else "No response actions recorded.")
         self._refresh_etw_candidate_table()
         counts = self.controller.store.counts()
+        self._store_counts = counts
+        self.activity_stored_card.set_value(f"{counts.get('events', 0):,}")
+        self.activity_suspicious_card.set_value(f"{counts.get('suspicious_events', 0):,}")
+        # UX2: amber only when there is something to review; zero stays neutral (not "safe").
+        self.activity_suspicious_card.set_value_tone("uncertain" if counts.get("suspicious_events", 0) > 0 else "")
         self.alerts_card.set_value(f"{counts.get('open_alerts', 0):,}", "Stored alert history")
         self.alert_summary.setText(f"{counts.get('suspicious_events', 0):,} suspicious event assessments stored · "
                                    f"{self.controller.total_events:,} evidence records stored locally")
@@ -1114,7 +1573,7 @@ class MainWindow(QMainWindow):
                           pid_text + " (unverified)", detail]
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(value)
-                    item.setToolTip(str(record.get("path", "")) if column == 1 else value)
+                    item.setToolTip(display_path(str(record.get("path", ""))) if column == 1 else value)
                     table.setItem(row_index, column, item)
         finally:
             table.setUpdatesEnabled(True)
@@ -1122,27 +1581,52 @@ class MainWindow(QMainWindow):
 
     def refresh_alerts(self) -> None:
         selected_id = None
-        selected = self.alerts_table.item(self.alerts_table.currentRow(), 0)
-        if selected:
-            selected_id = selected.data(Qt.ItemDataRole.UserRole)["id"]
+        selected_row = self._selected_row(self.alerts_table)            # UXR-4: the highlighted record
+        if selected_row is not None:
+            selected_id = self.alerts_table.item(selected_row, 0).data(Qt.ItemDataRole.UserRole)["id"]
         records = self.controller.store.recent_alerts(100)
+        # Scope (M7-B.3): open and reviewed counts cover the whole stored history
+        # (existing counts()); High covers only the latest 100 alerts shown.
+        counts = self._store_counts
+        total, open_count = counts.get("alerts", 0), counts.get("open_alerts", 0)
+        self.alert_open_card.set_value(f"{open_count:,}")
+        self.alert_reviewed_card.set_value(f"{max(0, total - open_count):,}")
+        high_count = sum(record['level'] == 'High' for record in records)
+        self.alert_high_card.set_value(f"{high_count:,}")
+        self.alert_high_card.set_value_tone("high" if high_count > 0 else "")   # UX2; Open, Reviewed stay neutral
         snapshot = tuple((record["id"], record["status"]) for record in records)
         if self._alert_snapshot == snapshot:
             return
         self._alert_snapshot = snapshot
         self.alerts_table.blockSignals(True)
         self.alerts_table.setUpdatesEnabled(False)
+        # UXR-4: selection follows the record, not the row position. If the selected record is no
+        # longer listed, nothing stays selected (a different record never inherits the highlight).
+        self.alerts_table.clearSelection()
+        self.alerts_table.setCurrentCell(-1, -1)
         self.alerts_table.setRowCount(len(records))
         restored_row = None
+        colours = {"High": RISK_HIGH, "Uncertain": RISK_UNCERTAIN, "Elevated": RISK_UNCERTAIN, "Low": RISK_LOW}
         for index, record in enumerate(records):
-            when = datetime.fromtimestamp(record["timestamp"]).strftime("%m-%d %H:%M:%S")
-            identity = f"{record['process_name']} · {record['pid']}" if record.get("pid") else record.get("process_name", "Unattributed activity")
-            values = [when, identity, f"{record['score']} {record['level']}", record["reason"],
-                      record["response_action"].replace("_", " "), record["status"].capitalize()]
+            view = AlertView.from_record(record)
+            try:
+                when = datetime.fromtimestamp(record["timestamp"]).strftime("%m-%d %H:%M")
+            except (TypeError, ValueError, OSError, OverflowError):
+                when = "Unknown"
+            level = f"{record['level']} (legacy)" if record["level"] == "Elevated" else record["level"]
+            # R2: the SOURCE cell shows a concise label for a recorded folder/lab source only;
+            # its tooltip and accessible text keep the full recorded source.
+            values = [when, f"{record['score']}  {level}", view.source_short or view.source, view.status]
+            tips = [view.recorded_time, view.title, view.source, view.status]
             for column, text in enumerate(values):
                 item = QTableWidgetItem(text)
-                item.setToolTip(text if column != 4 else record["response_reason"])
-                item.setData(Qt.ItemDataRole.UserRole, record)
+                item.setToolTip(tips[column])
+                if column == 2:
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, view.source)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, record)
+                if column == 1:
+                    item.setForeground(QColor(colours.get(record["level"], MUTED)))
                 self.alerts_table.setItem(index, column, item)
             if record["id"] == selected_id:
                 restored_row = index
@@ -1150,43 +1634,85 @@ class MainWindow(QMainWindow):
             self.alerts_table.selectRow(restored_row)
         self.alerts_table.setUpdatesEnabled(True)
         self.alerts_table.blockSignals(False)
-        self.alert_count_label.setText(f"Security alerts · latest {len(records)} shown")
+        self.alerts_table.setVisible(bool(records))
+        self.alerts_empty_label.setVisible(not records)
+        self.alert_count_label.setText(f"Latest {len(records)} alerts shown · newest first · display limit 100")
         self.show_selected_alert()
 
     def show_selected_alert(self) -> None:
-        item = self.alerts_table.item(self.alerts_table.currentRow(), 0)
+        row = self._selected_row(self.alerts_table)                     # UXR-4: the highlighted record
+        self._follow_selected_row(self.alerts_table, row)
+        item = self.alerts_table.item(row, 0) if row is not None else None
         if item is None:
             self.acknowledge_button.setEnabled(False)
+            self.acknowledge_button.setText("Mark as reviewed")
             self.alert_details.clear()
+            self._alert_detail_key = None
+            self.alert_header.hide()
+            self.alert_tabs.hide()
+            self.alert_placeholder_title.show()
+            self.alert_placeholder_body.show()
             return
         record = item.data(Qt.ItemDataRole.UserRole)
-        assessment = record.get("assessment", {})
-        lines = [record["reason"], "", f"Risk: {record['level']} ({record['score']} / 100)",
-                 f"Response: {record['response_action'].replace('_', ' ')}", record["response_reason"], "",
-                 "EVIDENCE"]
-        for signal in assessment.get("signals", []):
-            lines.extend([f"{signal['name']}: {signal['value']} (+{signal['points']})", signal["explanation"], ""])
-        lines.append("MISSING / UNCERTAIN EVIDENCE")
-        lines.extend(assessment.get("missing_evidence", []) or ["Not reported in this historical record."])
-        self.alert_details.setPlainText("\n".join(lines))
-        self.acknowledge_button.setEnabled(record["status"] == "open")
+        is_open = record["status"] == "open"
+        self.acknowledge_button.setEnabled(is_open)
+        self.acknowledge_button.setText("Mark as reviewed" if is_open else "Reviewed")
+        key = (record["id"], record["status"])
+        if key == self._alert_detail_key:
+            return
+        self._alert_detail_key = key
+        view = AlertView.from_record(record)
+        self.alert_title.setText(view.title)
+        self.alert_score_label.setText(f"{view.score}/100" if view.score is not None else "—")
+        if self.alert_score_label.property("tone") != view.tone:
+            self.alert_score_label.setProperty("tone", view.tone)
+            self.alert_score_label.style().unpolish(self.alert_score_label)
+            self.alert_score_label.style().polish(self.alert_score_label)
+        self.alert_glance.set_rows(view.glance)
+        self._clear_layout(self.alert_explanation_layout)
+        for title, text in view.explanation:
+            self.alert_explanation_layout.addWidget(label(title, "detailHeading"))
+            body = label(text, "detailBody", True)
+            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.alert_explanation_layout.addWidget(body)
+            self.alert_explanation_layout.addSpacing(6)
+        self.alert_explanation_layout.addStretch()
+        self._clear_layout(self.alert_evidence_bars)
+        for signal in view.signals:
+            self.alert_evidence_bars.addWidget(EvidenceBar(signal.name, signal.status, signal.bar,
+                                                           display_text(signal.explanation)))
+        self.alert_details.setPlainText(view.evidence_text)
+        self.alert_response_rows.set_rows(view.response)
+        self.alert_source_note.setText(view.source_note)
+        self.alert_source_note.setVisible(bool(view.source_note))
+        self.alert_policy_rows.set_rows(view.policy)
+        self.alert_placeholder_title.hide()
+        self.alert_placeholder_body.hide()
+        self.alert_header.show()
+        self.alert_tabs.show()
 
     def acknowledge_selected_alert(self) -> None:
-        item = self.alerts_table.item(self.alerts_table.currentRow(), 0)
-        if item is None:
+        """Acknowledge only the alert that is both highlighted and displayed, and still open.
+        UXR-4: if the selection is missing, ambiguous or differs from the displayed alert, nothing
+        is acknowledged; the panel is re-synchronised and the user must confirm again."""
+        row = self._selected_row(self.alerts_table)
+        record = self.alerts_table.item(row, 0).data(Qt.ItemDataRole.UserRole) if row is not None else None
+        if record is None or self._alert_detail_key != (record["id"], record["status"]) \
+                or record["status"] != "open":
+            self.show_selected_alert()
             return
-        record = item.data(Qt.ItemDataRole.UserRole)
         self.controller.acknowledge_alert(record["id"])
         self._tables_dirty = True
         self.refresh_tables()
 
     @staticmethod
-    def _populate_table(table: QTableWidget, records: list[dict]) -> None:
+    def _populate_table(table: QTableWidget, records: list[dict], path_display=None) -> None:
         def event_id(row_index: int):
             item = table.item(row_index, 0)
             return item.data(Qt.ItemDataRole.UserRole)["id"] if item else None
 
-        selected_id = event_id(table.currentRow())
+        selected_row = MainWindow._selected_row(table)                   # UXR-4: the highlighted record
+        selected_id = event_id(selected_row) if selected_row is not None else None
         top_row = table.rowAt(0)
         top_id = event_id(top_row)
         top_offset = table.rowViewportPosition(top_row) if top_row >= 0 else 0
@@ -1210,7 +1736,7 @@ class MainWindow(QMainWindow):
                 cells = [when, process, MainWindow.display_filename(record["path"]), record["operation"].capitalize(), risk_text]
                 for j, text in enumerate(cells):
                     item = QTableWidgetItem(text)
-                    item.setToolTip(record["path"] if j == 2 else
+                    item.setToolTip((path_display(record["path"]) if path_display else record["path"]) if j == 2 else
                                     "Late observation: arrived after its evidence window and was not scored"
                                     if j == 4 and unscored else str(text))
                     # The details dialog reads column zero. Avoid five copies of
@@ -1252,6 +1778,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.addWidget(label(self.evidence_heading(record), "sectionTitle"))
+        layout.addWidget(label(TECHNICAL_RECORD_NOTE, "privacyNote", True))
         details = QTextEdit()
         details.setReadOnly(True)
         content = [f"File: {record['path']}", f"Source: {record['source']}",

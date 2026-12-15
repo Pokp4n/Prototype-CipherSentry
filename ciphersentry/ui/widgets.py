@@ -6,14 +6,18 @@ from collections import deque
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QTextOption,
+)
 from PySide6.QtWidgets import (
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -169,24 +173,33 @@ class ShieldMark(QWidget):
 
 
 class StatCard(QFrame):
-    def __init__(self, title: str, value: str, caption: str, icon: str = "activity", parent: QWidget | None = None):
+    # ``compact`` (M7-B.3 UX1, opt-in): less padding and a smaller value for the File Activity and
+    # Security Alerts count cards, with a larger caption for the scope text. The default (B.2
+    # Overview) is unchanged.
+    TONES = {"uncertain": RISK_UNCERTAIN, "high": RISK_HIGH}
+
+    def __init__(self, title: str, value: str, caption: str, icon: str = "activity", parent: QWidget | None = None,
+                 asset: str | None = None, compact: bool = False):
         super().__init__(parent)
         self.setProperty("card", True)
-        self.setMinimumHeight(116)
+        self._value_size = 24 if compact else 28
+        self.value_tone = ""
+        self.setMinimumHeight(96 if compact else 116)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 15, 18, 14)
-        layout.setSpacing(7)
+        layout.setContentsMargins(*((16, 11, 16, 11) if compact else (18, 15, 18, 14)))
+        layout.setSpacing(4 if compact else 7)
         top = QHBoxLayout()
         self.title_label = QLabel(title.upper())
         self.title_label.setObjectName("eyebrow")
         top.addWidget(self.title_label)
         top.addStretch()
-        top.addWidget(Icon(icon, 18, MUTED))
+        # ``asset`` (optional, M7-B.3) renders an allowlisted design icon; ``icon`` stays the painted fallback.
+        top.addWidget(Icon(icon, 18, MUTED, asset=asset))
         layout.addLayout(top)
         value_row = QHBoxLayout()
         value_row.setSpacing(5)
         self.value_label = QLabel(value)
-        self.value_label.setStyleSheet(f"font-size: 28px; font-weight: 650; color: {TEXT};")
+        self.value_label.setStyleSheet(f"font-size: {self._value_size}px; font-weight: 650; color: {TEXT};")
         value_row.addWidget(self.value_label, 0, Qt.AlignmentFlag.AlignBottom)
         # Scale beside the value (e.g. "/ 100"); hidden when empty.
         self.suffix_label = QLabel("")
@@ -197,7 +210,7 @@ class StatCard(QFrame):
         layout.addLayout(value_row)
         self.caption_label = QLabel(caption)
         self.caption_label.setObjectName("muted")
-        self.caption_label.setStyleSheet(f"font-size: 10px; color: {MUTED};")
+        self.caption_label.setStyleSheet(f"font-size: {11 if compact else 10}px; color: {MUTED};")
         self.caption_label.setWordWrap(True)
         layout.addWidget(self.caption_label)
         # Optional emphasised detail line (the risk card's assessment source); hidden when empty.
@@ -222,6 +235,16 @@ class StatCard(QFrame):
         self.detail_label.setText(text)
         self.detail_label.setVisible(bool(text))
         self._describe()
+
+    def set_value_tone(self, tone: str = "") -> None:
+        """Colour the count with an existing risk colour ("uncertain" or "high"); "" is neutral.
+        Colour is secondary: the title, icon and caption carry the meaning (M7-B.3 UX2).
+        Separate from ``set_tone`` (the B.2 risk card's border tone), which is unchanged."""
+        tone = tone if tone in self.TONES else ""
+        if tone != self.value_tone:
+            self.value_tone = tone
+            self.value_label.setStyleSheet(f"font-size: {self._value_size}px; font-weight: 650; "
+                                           f"color: {self.TONES.get(tone, TEXT)};")
 
     def _describe(self) -> None:
         value = self.value_label.text()
@@ -806,3 +829,121 @@ class EmptyState(QFrame):
             row.addStretch()
             layout.addSpacing(4)
             layout.addLayout(row)
+
+
+# --- M7-B.3 read-only record presentation ---------------------------------------
+
+class WrappingText(QTextEdit):
+    """Read-only, frameless text that wraps anywhere (long paths without spaces) and
+    grows to its content height. Selecting and copying gives the exact text shown."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("kvValue")
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self.setPlainText(text)
+
+    def _fit(self, size=None) -> None:
+        height = self.document().size().height() if size is None else size.height()
+        self.setFixedHeight(max(16, int(height) + 2))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+
+class KeyValueList(QWidget):
+    """Label / value rows for a stored record. Read-only: values are selectable
+    text, never controls; ``set_rows`` replaces every row. A value with a long
+    unbroken token (a path or fingerprint) uses ``WrappingText`` so it wraps inside
+    the panel; every other value is a lightweight word-wrapped label."""
+
+    UNBROKEN_LIMIT = 28
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout = QGridLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setHorizontalSpacing(14)
+        self._layout.setVerticalSpacing(7)
+        self._layout.setColumnStretch(1, 1)
+        self.rows: list[tuple[str, str]] = []
+
+    def set_rows(self, rows) -> None:
+        rows = [(str(name), str(value)) for name, value in rows]
+        if rows == self.rows:
+            return
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:   # hide and detach now; deleteLater alone leaves it painted
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        for index, (name, value) in enumerate(rows):
+            key = QLabel(name)
+            key.setObjectName("kvLabel")
+            key.setTextFormat(Qt.TextFormat.PlainText)
+            key.setWordWrap(True)
+            if any(len(token) > self.UNBROKEN_LIMIT for token in value.split()):
+                shown = WrappingText(value)
+            else:
+                shown = QLabel(value)
+                shown.setObjectName("kvValue")
+                shown.setTextFormat(Qt.TextFormat.PlainText)
+                shown.setWordWrap(True)
+                shown.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            shown.setAccessibleName(name)
+            shown.setAccessibleDescription(value)
+            self._layout.addWidget(key, index, 0, Qt.AlignmentFlag.AlignTop)
+            self._layout.addWidget(shown, index, 1, Qt.AlignmentFlag.AlignTop)
+        self.rows = rows
+
+    def value(self, name: str) -> str | None:
+        return dict(self.rows).get(name)
+
+
+class EvidenceBar(QWidget):
+    """One recorded indicator: name, recorded status text and, only when both the
+    points and the maximum were recorded, a proportional bar. Never re-scores."""
+
+    def __init__(self, name: str, status: str, bar: tuple[int, int] | None, detail: str = "",
+                 parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(5)
+        top = QHBoxLayout()
+        self.name_label = QLabel(name)
+        self.name_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.name_label.setStyleSheet(f"font-size: 12px; color: {TEXT};")
+        self.status_label = QLabel(status)
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setStyleSheet(f"font-size: 12px; color: {MUTED};")
+        top.addWidget(self.name_label)
+        top.addStretch()
+        top.addWidget(self.status_label)
+        layout.addLayout(top)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        if bar is None:
+            self.bar.hide()
+        else:
+            points, maximum = bar
+            self.bar.setRange(0, max(1, maximum))
+            self.bar.setValue(points)
+        layout.addWidget(self.bar)
+        self.setAccessibleName(name)
+        self.setAccessibleDescription(status + (f" · {detail}" if detail else ""))
+        if detail:
+            self.setToolTip(detail)
