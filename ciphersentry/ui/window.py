@@ -7,7 +7,7 @@ from pathlib import Path, PureWindowsPath
 import platform
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
@@ -20,6 +20,11 @@ from ..controller import Controller
 from ..engine import UNSCORED_LEVEL
 from ..etw_sidecar import FILE_FOUND, FILE_NOT_CHECKED
 from .assets import app_icon
+from .explanations import (
+    ASSESSED_LEVELS, AssessmentView, OverviewSnapshot, OverviewState, build_view, coverage_incomplete,
+    SCORE_NOTE, assessment_source, files_observed_text, is_start_failure, policy_text, recorded_threshold,
+    response_text,
+)
 from .navigation import (
     GROUPS, PAGE_BY_INDEX, PAGE_BY_KEY, PAGES, PLANNED_DESCRIPTION, PageSpec, accent_for,
     pages_in_stack_order, resolve_page_key,
@@ -28,8 +33,8 @@ from .theme import (
     ACCENTS, MINT, MUTED, RISK_HIGH, RISK_LOW, RISK_UNCERTAIN, SIDEBAR_WIDTH, toast_style,
 )
 from .widgets import (
-    BrandMark, EmptyState, Icon, NavButton, RiskChart, RiskGauge, ShieldMark, SignalMeter, StatCard,
-    StatusPill,
+    BrandMark, ChartLegend, EmptyState, Icon, NavButton, RiskChart, RiskGauge, ShieldMark, SignalMeter,
+    StatCard, StatusPill,
 )
 
 
@@ -71,6 +76,9 @@ def row(*widgets: QWidget, stretch: bool = False) -> QHBoxLayout:
     return result
 
 
+_NO_SAMPLE = object()   # chart sentinel: nothing to plot (distinct from a None gap sample)
+
+
 class MainWindow(QMainWindow):
     # (title, subtitle) by stack index; kept for compatibility. Pages are
     # identified by the stable keys in navigation.PAGES.
@@ -97,7 +105,15 @@ class MainWindow(QMainWindow):
         self._filters_dirty = True
         self._alert_snapshot = None
         self._last_chart_sample = 0.0
-        self._last_chart_score = None
+        self._last_chart_score = _NO_SAMPLE
+        # Overview display memory only (M7-B.2): never persisted or sent to the controller.
+        self._current_assessment = None
+        self._chart_session = None
+        self._chart_segment = None
+        self._segment_had_assessment = False
+        self._start_failure: str | None = None
+        self._start_failure_folder = None
+        self.overview_view = None
         self._build()
         controller.changed.connect(self.refresh)
         controller.event_received.connect(self.on_event)
@@ -105,7 +121,7 @@ class MainWindow(QMainWindow):
         controller.lab_changed.connect(self.refresh_lab)
         controller.etw_candidate_recorded.connect(self.refresh_etw_readiness)
         controller.message.connect(self.show_message)
-        controller.error.connect(lambda text: self.show_message(text, error=True))
+        controller.error.connect(self._on_controller_error)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_tables)
         self.refresh_timer.start(300)
@@ -242,27 +258,40 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
 
+        # Primary panel: monitoring state, folder and the only monitoring controls.
         hero, hero_layout = panel()
         hero.setObjectName("heroPanel")
         hero_top = QHBoxLayout()
         hero_top.setSpacing(20)
-        hero_top.addWidget(ShieldMark(58))
+        shield_column = QWidget()
+        shield_column.setFixedWidth(58)
+        shield_layout = QVBoxLayout(shield_column)
+        shield_layout.setContentsMargins(0, 0, 0, 0)
+        shield_layout.addWidget(ShieldMark(58))
+        shield_layout.addStretch()
+        hero_top.addWidget(shield_column)
         copy = QVBoxLayout()
-        copy.setSpacing(5)
-        copy.addWidget(label("Visibility starts with a folder.", "heroTitle"))
-        copy.addWidget(label("Monitor file behaviour, review the evidence, and test your response.", "subtitle", True))
+        copy.setSpacing(6)
+        self.overview_pill = StatusPill("IDLE", "neutral")
+        copy.addWidget(self.overview_pill, 0, Qt.AlignmentFlag.AlignLeft)
+        self.hero_title = label("Choose a folder to begin", "heroTitle", True)
+        self.hero_subtitle = label("", "subtitle", True)
+        copy.addWidget(self.hero_title)
+        copy.addWidget(self.hero_subtitle)
         self.folder_label = label("No folder selected", "muted")
-        self.folder_label.setMaximumWidth(610)
         self.folder_label.setWordWrap(True)
         copy.addWidget(self.folder_label)
         hero_top.addLayout(copy, 1)
         controls = QVBoxLayout()
         self.choose_button = button("Choose folder", self.choose_folder)
         self.monitor_button = button("Start monitoring", self.toggle_monitor, "primary")
-        self.choose_button.setFixedWidth(185)
-        self.monitor_button.setFixedWidth(185)
-        controls.addWidget(self.choose_button)
-        controls.addWidget(self.monitor_button)
+        # Navigation only: opens File Activity, where the recorded error is listed. It never restarts monitoring.
+        self.review_error_button = button("Review error  →", lambda: self.navigate("file_activity"), "danger")
+        for control in (self.choose_button, self.monitor_button, self.review_error_button):
+            control.setFixedWidth(185)
+            controls.addWidget(control)
+        self.review_error_button.hide()
+        controls.addStretch()
         hero_top.addLayout(controls)
         hero_layout.addLayout(hero_top)
         self.collector_health_label = label("Folder collector: path notifications only · writer PID unavailable", "muted", True)
@@ -271,31 +300,37 @@ class MainWindow(QMainWindow):
 
         stats = QHBoxLayout()
         stats.setSpacing(14)
-        self.risk_card = StatCard("CURRENT RISK", "—", "Waiting for behavioural evidence", "shield")
-        self.files_card = StatCard("FILES OBSERVED", "0", "Distinct event paths this session", "file")
-        self.events_card = StatCard("EVIDENCE RECORDS", "0", "Persisted locally in SQLite", "activity")
-        self.response_card = StatCard("RESPONSE MODE", "Alert-only", "Separate safety decision required", "pause")
-        for card in [self.risk_card, self.files_card, self.events_card, self.response_card]:
+        self.risk_card = StatCard("CURRENT RISK", "—", "No assessment", "shield")
+        self.risk_card.setToolTip(SCORE_NOTE)
+        self.files_card = StatCard("UNIQUE PATHS OBSERVED", "0", "Since application start", "file")
+        self.alerts_card = StatCard("OPEN ALERTS", "0", "Stored alert history", "activity")
+        self.response_card = StatCard("RESPONSE MODE", "Alert-only", "No automatic process action", "pause")
+        for card in [self.risk_card, self.files_card, self.alerts_card, self.response_card]:
             stats.addWidget(card, 1)
         layout.addLayout(stats)
-        self.alert_summary = label("0 suspicious event assessments · 0 open alerts", "bodyStrong")
+        self.alert_summary = label("0 suspicious event assessments stored · 0 evidence records stored locally", "bodyStrong")
         summary = row(self.alert_summary)
         summary.addStretch()
-        summary.addWidget(button("Review security alerts  →", lambda: self.navigate(4), "ghost"))
+        summary.addWidget(button("Review security alerts  →", lambda: self.navigate("alerts"), "ghost"))
         layout.addLayout(summary)
+        self.policy_label = label("", "muted", True)
+        layout.addWidget(self.policy_label)
 
         analysis = QHBoxLayout()
         analysis.setSpacing(18)
         trend, trend_layout = panel()
-        trend_title = row(label("Behavioural risk", "sectionTitle"))
+        trend_title = row(label("Behavioural risk trend", "sectionTitle"))
         trend_title.addStretch()
         self.window_badge = label("ROLLING 10s WINDOW", "eyebrow")
         trend_title.addWidget(self.window_badge)
         trend_layout.addLayout(trend_title)
-        trend_layout.addWidget(label("Combined evidence over the last 60 seconds", "muted"))
+        self.chart_subtitle = label("60-second history · 10-second evidence window", "muted")
+        trend_layout.addWidget(self.chart_subtitle)
         self.chart = RiskChart()
-        self.chart.setMinimumHeight(200)
+        self.chart.setMinimumHeight(220)
         trend_layout.addWidget(self.chart, 1)
+        self.chart_legend = ChartLegend()
+        trend_layout.addWidget(self.chart_legend)
         self.trend_note = label("Start monitoring or run a lab scenario to collect evidence.", "muted", True)
         trend_layout.addWidget(self.trend_note)
         analysis.addWidget(trend, 6)
@@ -308,21 +343,48 @@ class MainWindow(QMainWindow):
         for key, name, maximum in self.INDICATORS:
             meter = SignalMeter(name)
             meter.set_signal(0, maximum, "Waiting for observed events")
+            meter.detail_requested.connect(self._show_meter_detail)
             self.signal_meters[name] = (meter, maximum)
             evidence_layout.addWidget(meter)
-        evidence_layout.addWidget(label("Experimental weights · hover for measured evidence", "muted"))
+        # Keyboard access to the same measured evidence the hover tooltip shows (R2).
+        self.meter_detail_label = label(self.METER_DETAIL_HINT, "meterDetail", True)
+        self.meter_detail_label.setAccessibleName("Indicator details")
+        self.meter_detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        evidence_layout.addWidget(self.meter_detail_label)
+        evidence_layout.addWidget(label("Experimental weights · hover or press Tab on an indicator for measured evidence",
+                                        "muted", True))
         analysis.addWidget(evidence, 5)
         layout.addLayout(analysis)
 
+        # Deterministic explanation (ui/explanations.py): text only, no actions.
+        explain, explain_layout = panel()
+        explain_head = row(label("Understanding this assessment", "sectionTitle"))
+        explain_head.addStretch()
+        explain_head.addWidget(button("View evidence  →", lambda: self.navigate("file_activity"), "ghost"))
+        explain_layout.addLayout(explain_head)
+        self.explanation_labels: dict[str, QLabel] = {}
+        self.explanation_titles: dict[str, QLabel] = {}
+        for key, title in (("observed", "What was observed"), ("assessment", "Risk assessment"),
+                           ("monitoring", "Monitoring status"), ("response", "Response status"),
+                           ("missing", "Missing or unavailable information")):
+            heading = label(title, "bodyStrong")
+            text = label("", "muted", True)
+            text.setAccessibleName(title)
+            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            explain_layout.addWidget(heading)
+            explain_layout.addWidget(text)
+            self.explanation_titles[key] = heading
+            self.explanation_labels[key] = text
+        self.missing_evidence_label = self.explanation_labels["missing"]
+        self.response_reason_label = self.explanation_labels["response"]
+        explain_layout.addWidget(label("Score ≠ infection probability · experimental, unvalidated weights", "eyebrow"))
+        layout.addWidget(explain)
+
         context, context_layout = panel()
-        context_layout.addWidget(label("Process attribution and evidence coverage", "sectionTitle"))
+        context_layout.addWidget(label("Attribution and collectors", "sectionTitle"))
         self.process_context_label = label("No attributed process. Folder monitoring cannot identify the writer.", "muted", True)
         self.process_context_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         context_layout.addWidget(self.process_context_label)
-        self.missing_evidence_label = label("Missing evidence will be shown with each assessment.", "muted", True)
-        context_layout.addWidget(self.missing_evidence_label)
-        self.response_reason_label = label("Alert-only mode: high risk does not authorize process suspension.", "bodyStrong", True)
-        context_layout.addWidget(self.response_reason_label)
         context_layout.addWidget(label("ETW collector · experimental", "bodyStrong"))
         self.etw_readiness_label = label("", "muted", True)
         self.etw_readiness_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -330,10 +392,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(context)
 
         activity, activity_layout = panel()
-        activity_head = row(label("Recent activity", "sectionTitle"))
+        activity_head = row(label("Recent stored activity", "sectionTitle"))
         activity_head.addStretch()
-        activity_head.addWidget(button("View all events  →", lambda: self.navigate(1), "ghost"))
+        activity_head.addWidget(button("View all  →", lambda: self.navigate("file_activity"), "ghost"))
         activity_layout.addLayout(activity_head)
+        activity_layout.addWidget(label("Historical records from local evidence storage; not a current assessment.", "muted", True))
         self.overview_table = self._event_table(compact=True)
         activity_layout.addWidget(self.overview_table)
         self.empty_activity = label("Your event timeline will appear here. Try a controlled scenario in the Simulation lab.", "muted", True)
@@ -345,7 +408,7 @@ class MainWindow(QMainWindow):
         lab_banner.addWidget(label("See the decision in action", "bodyStrong"))
         lab_banner.addWidget(label("Disposable files. Alert-only by default.", "muted"))
         lab_banner.addStretch()
-        lab_banner.addWidget(button("Open simulation lab  →", lambda: self.navigate(2), "ghost"))
+        lab_banner.addWidget(button("Open simulation lab  →", lambda: self.navigate("simulation"), "ghost"))
         layout.addLayout(lab_banner)
         layout.addStretch()
         return page
@@ -679,19 +742,20 @@ class MainWindow(QMainWindow):
     def refresh(self) -> None:
         c = self.controller
         self.status_badge.setText("●  Building baseline" if c.monitor_starting else "●  Folder monitor active" if c.monitoring else "●  Folder monitor idle")
-        self.monitor_button.setText("Building baseline…" if c.monitor_starting else "Stop monitoring" if c.monitoring else "Start monitoring")
+        self.monitor_button.setText("Preparing baseline…" if c.monitor_starting else "Stop monitoring" if c.monitoring else "Start monitoring")
         self.monitor_button.setEnabled(not c.monitor_starting)
         self.choose_button.setEnabled(not c.monitoring and not c.monitor_starting)
         self.folder_label.setText(str(c.folder) if c.folder else "No folder selected")
-        self.files_card.set_value(f"{len(c.observed_files):,}")
-        self.events_card.set_value(f"{c.total_events:,}")
-        state = c.lab["status"]
+        # Controller.observed_files covers the application run (never reset per session), capped.
+        self.files_card.set_value(*files_observed_text(len(c.observed_files)))
         mode = "Simulation" if c.settings.get("response_mode") == "simulation" else "Alert-only"
-        self.response_card.set_value("Paused" if state == "Contained" else mode,
-                                     f"{mode} · managed worker {state.lower()}")
         self.lab_mode_label.setText("Simulation mode · automatic pause may be considered after separate safety checks." if mode == "Simulation" else "Alert-only mode · simulations run without automatic process actions.")
         self.resource_label.setText(f"APP CPU  {c.cpu_percent:.1f}%    ·    MEMORY  {c.memory_mb:.0f} MB")
-        self.chart.threshold = c.settings["threshold"]
+        if c.monitor_starting or c.monitoring or c.folder != self._start_failure_folder:
+            self._start_failure = None   # a new attempt (or a different folder) supersedes a start failure
+        self._sync_chart_segment()
+        self.chart_subtitle.setText(f"60-second history · {c.engine.window_seconds:g}-second evidence window")
+        self._apply_overview()
         self.lab_gauge.high_threshold = c.settings["risk_config"]["high_threshold"]
         self.lab_gauge.uncertain_threshold = c.settings["risk_config"]["uncertain_threshold"]
         self.lab_gauge.update()
@@ -783,14 +847,86 @@ class MainWindow(QMainWindow):
         self._events_dirty = True
         self._tables_dirty = True
 
+    def _on_controller_error(self, text: str) -> None:
+        self.show_message(text, error=True)
+        # D1a: only the controller's exact start-failure message establishes a failed start.
+        # Other errors (coverage warnings, consumer failures, lab errors) are not treated as one.
+        if is_start_failure(text) and not self.controller.monitoring:
+            self._start_failure = text
+            self._start_failure_folder = self.controller.folder
+            self._apply_overview()
+
+    def _sync_chart_segment(self) -> None:
+        """Reset the chart at a new monitoring session or detection configuration.
+
+        The session changes only when a monitor starts; stopping keeps the last
+        segment visible (no further samples are added) until it scrolls away."""
+        c = self.controller
+        if c.monitoring or c.monitor_starting:
+            self._chart_session = c.monitor_session
+        segment = (self._chart_session, c.detection_policy["fingerprint"])
+        if segment != self._chart_segment:
+            self.chart.clear()
+            self._chart_segment = segment
+            self._segment_had_assessment = False
+            self._last_chart_sample, self._last_chart_score = 0.0, _NO_SAMPLE
+
+    def overview_snapshot(self) -> OverviewSnapshot:
+        """Read-only snapshot of existing application state for the Overview."""
+        c = self.controller
+        policy = c.detection_policy
+        assessment = self._current_assessment
+        return OverviewSnapshot(
+            folder_selected=c.folder is not None, monitoring=c.monitoring, monitor_starting=c.monitor_starting,
+            start_failure=self._start_failure,
+            assessment=AssessmentView.from_assessment(assessment) if assessment is not None else None,
+            had_assessment=self._segment_had_assessment,
+            response_mode=c.settings.get("response_mode", "alert_only"),
+            process_action_possible=bool(policy["process_action_possible"]),
+            lab_status=c.lab["status"], policy_name=policy["name"], policy_fingerprint=policy["fingerprint"],
+            policy_experimental=bool(policy["experimental"]),
+            coverage_incomplete=coverage_incomplete(c.monitor_health),
+            window_seconds=c.engine.window_seconds)
+
+    def _apply_overview(self) -> None:
+        snapshot = self.overview_snapshot()
+        view = build_view(snapshot, str(self.controller.folder) if self.controller.folder else None)
+        self.overview_view = view
+        self.overview_pill.set_status(view.pill_label, view.pill_tone)
+        self.hero_title.setText(view.headline)
+        self.hero_subtitle.setText(view.subheadline)
+        self.risk_card.set_value(view.risk_value, view.risk_caption)
+        self.risk_card.set_suffix(view.risk_scale)
+        self.risk_card.set_detail(view.risk_source)
+        self.risk_card.set_tone(view.risk_tone)
+        self.response_card.set_value(*response_text(snapshot))
+        self.policy_label.setText(policy_text(snapshot))
+        for section in view.sections:
+            self.explanation_labels[section.key].setText(section.text)
+        self.review_error_button.setVisible(view.state is OverviewState.START_FAILED)
+
     def on_assessment(self, assessment) -> None:
-        score = assessment.score if assessment else 0
+        if assessment is not None and assessment.level not in ASSESSED_LEVELS:
+            assessment = None   # an Unscored (late) result is never displayed as an assessment
+        self._current_assessment = assessment
+        c = self.controller
+        self._sync_chart_segment()
         now = time.time()
-        # Suppress zero-only samples until actual evidence has been received.
-        if self.controller.session_events and (now - self._last_chart_sample >= .8 or score != self._last_chart_score):
-            self.chart.add_point(score, now)
-            self._last_chart_sample, self._last_chart_score = now, score
-        self.risk_card.set_value(str(score) if assessment else "—", assessment.level + " · current evidence window" if assessment else "No events in the current window")
+        if assessment is not None:
+            value = assessment.score
+            config = getattr(assessment, "config", None) or {}
+            self.chart.set_thresholds(recorded_threshold(config, "uncertain_threshold"),
+                                      recorded_threshold(config, "high_threshold"))
+            if c.monitoring:
+                self._segment_had_assessment = True
+        elif c.monitoring:
+            value = None            # no current assessment: a gap, never a zero score
+        else:
+            value = _NO_SAMPLE      # nothing observed and nothing to plot
+        if value is not _NO_SAMPLE and (now - self._last_chart_sample >= .8 or value != self._last_chart_score):
+            self.chart.add_point(value, now)
+            self._last_chart_sample, self._last_chart_score = now, value
+        self._apply_overview()
         signals = {signal.name: signal for signal in assessment.signals} if assessment else {}
         for name, (meter, maximum) in self.signal_meters.items():
             signal = signals.get(name)
@@ -800,8 +936,9 @@ class MainWindow(QMainWindow):
                              value=getattr(signal, "value", ""))
         if assessment:
             attribution = f"PID {assessment.pid}" if assessment.pid is not None else "Process unknown"
-            self.assessment_source.setText(f"{assessment.process_name} · {attribution}")
-            self.trend_note.setText(f"{assessment.files_count} distinct paths · {assessment.directories_count} directories · {assessment.event_count} events in this window")
+            source = assessment_source(AssessmentView.from_assessment(assessment))
+            self.assessment_source.setText(f"{source} · {assessment.process_name} · {attribution}")
+            self.trend_note.setText(self._trend_note_text(assessment))
             features = getattr(assessment, "features", {})
             context = features.get("process_context") or {}
             if assessment.pid is not None and assessment.attribution == "cooperative_lab":
@@ -817,16 +954,39 @@ class MainWindow(QMainWindow):
                     "This is the owned test worker, not independently validated Windows file-operation attribution.")
             else:
                 self.process_context_label.setText("Writer process unavailable. These folder events cannot be assigned to a process or used for automatic process containment.")
-            missing = getattr(assessment, "missing_evidence", [])
-            self.missing_evidence_label.setText("Missing / uncertain evidence: " + ("; ".join(missing) if missing else "None reported for these measured features; classifier validation is still pending."))
-            response = getattr(self.controller, "current_response", {})
-            self.response_reason_label.setText("Response decision: " + (getattr(assessment, "response_reason", "") or response.get("reason", "Continue monitoring and review the evidence.")))
+            # Missing evidence and the recorded response reason are shown by the
+            # explanation sections (_apply_overview), verbatim and bounded.
         else:
             self.assessment_source.setText("No active assessment")
-            self.trend_note.setText(f"Evidence expires after {self.controller.engine.window_seconds:g} seconds without activity. Historical decisions remain in Event explorer.")
-            self.process_context_label.setText("No process has activity in the current evidence window. Historical identity and decisions remain in Event explorer.")
-            self.missing_evidence_label.setText("Folder writer attribution and digital-signature verification are unavailable in this prototype.")
-            self.response_reason_label.setText("No current risk evidence to assess. Process actions remain subject to the separate response safety policy.")
+            self.trend_note.setText(self._trend_note_text(None))
+            self.process_context_label.setText("No process has activity in the current evidence window. Historical identity and decisions remain in File Activity and Security Alerts.")
+
+    METER_DETAIL_HINT = "Press Tab to move to an indicator, or hover over it, to read its measured evidence."
+
+    def _show_meter_detail(self, meter) -> None:
+        """Show a focused meter's evidence; restore the hint once no meter has focus."""
+        if meter is not None:
+            self.meter_detail_label.setText(meter.detail_text())
+            # Keep the shown evidence on screen for keyboard users (page scroll only).
+            area = self.stack.currentWidget()
+            if isinstance(area, QScrollArea) and area.isAncestorOf(self.meter_detail_label):
+                # Apply the pending relayout (new text height, then the scroll content size) first.
+                for _ in range(3):
+                    QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+                area.ensureWidgetVisible(self.meter_detail_label, 0, 12)
+        elif not any(m.hasFocus() for m, _maximum in self.signal_meters.values()):
+            self.meter_detail_label.setText(self.METER_DETAIL_HINT)
+
+    def _trend_note_text(self, assessment) -> str:
+        if assessment is not None:
+            note = (f"{assessment.files_count} distinct paths · {assessment.directories_count} directories · "
+                    f"{assessment.event_count} events in this window.")
+            if self.chart.high_threshold is None:
+                note += " The thresholds for this assessment were not recorded, so no threshold lines are drawn."
+            return note
+        return (f"Evidence expires after {self.controller.engine.window_seconds:g} seconds without activity. "
+                "Historical decisions remain in File Activity. Shaded gaps mark time without a current "
+                "assessment; they are not zero scores.")
 
     def refresh_lab(self) -> None:
         c = self.controller
@@ -917,7 +1077,9 @@ class MainWindow(QMainWindow):
         self.actions_label.setText("\n".join(lines) if lines else "No response actions recorded.")
         self._refresh_etw_candidate_table()
         counts = self.controller.store.counts()
-        self.alert_summary.setText(f"{counts.get('suspicious_events', 0):,} suspicious event assessments · {counts.get('open_alerts', 0):,} open alerts")
+        self.alerts_card.set_value(f"{counts.get('open_alerts', 0):,}", "Stored alert history")
+        self.alert_summary.setText(f"{counts.get('suspicious_events', 0):,} suspicious event assessments stored · "
+                                   f"{self.controller.total_events:,} evidence records stored locally")
         self.refresh_alerts()
 
     def _refresh_etw_candidate_table(self) -> None:

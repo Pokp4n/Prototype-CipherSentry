@@ -114,6 +114,10 @@ _VALUES = {
     "high_hover": rgba(RISK_HIGH, 0.20),
     "uncertain": RISK_UNCERTAIN, "uncertain_tint": rgba(RISK_UNCERTAIN, 0.12),
     "uncertain_tint_border": rgba(RISK_UNCERTAIN, 0.40),
+    # M7-B.2 Overview states: neutral (not monitoring / no assessment) and
+    # risk-card borders. Tints of existing tokens only; always paired with text.
+    "unscored_tint": rgba(UNSCORED, 0.14), "unscored_tint_border": rgba(UNSCORED, 0.40),
+    "low_border": rgba(RISK_LOW, 0.55), "uncertain_border": rgba(RISK_UNCERTAIN, 0.70),
 }
 
 _STYLESHEET = Template("""
@@ -225,6 +229,18 @@ QFrame#statusPill[tone="info"] QLabel#statusPillText { color: $cyan; }
 QFrame#statusPill[tone="planned"] QLabel#statusPillText { color: $violet; }
 QFrame#statusPill[tone="success"] QLabel#statusPillText { color: $mint; }
 QFrame#statusPill[tone="warning"] QLabel#statusPillText { color: $uncertain; }
+QFrame#statusPill[tone="neutral"] { background: $unscored_tint; border: 1px solid $unscored_tint_border; }
+QFrame#statusPill[tone="danger"] { background: $high_tint; border: 1px solid $high_tint_border; }
+QFrame#statusPill[tone="neutral"] QLabel#statusPillText { color: $muted; }
+QFrame#statusPill[tone="danger"] QLabel#statusPillText { color: $high; }
+QFrame[card="true"][tone="low"] { border: 1px solid $low_border; }
+QFrame[card="true"][tone="uncertain"] { border: 1px solid $uncertain_border; }
+QFrame[card="true"][tone="high"] { border: 1px solid $danger_border; }
+QLabel#statDetail { color: $text; font-size: 11px; font-weight: 600; }
+/* Indicator meters are keyboard focusable: same 2px mint focus ring as B.1 controls. */
+QFrame#signalMeter { background: transparent; border: 2px solid transparent; border-radius: 6px; }
+QFrame#signalMeter:focus { border: 2px solid $mint; }
+QLabel#meterDetail { color: $muted; background: $raised; border-radius: 6px; padding: 7px 9px; }
 QLabel#emptyTitle { font-family: $shell_font; font-size: 20px; font-weight: 600; }
 QLabel#emptyBody { color: $muted; font-size: 13px; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {

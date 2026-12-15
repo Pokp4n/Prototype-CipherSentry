@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections import deque
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -183,41 +183,162 @@ class StatCard(QFrame):
         top.addStretch()
         top.addWidget(Icon(icon, 18, MUTED))
         layout.addLayout(top)
+        value_row = QHBoxLayout()
+        value_row.setSpacing(5)
         self.value_label = QLabel(value)
         self.value_label.setStyleSheet(f"font-size: 28px; font-weight: 650; color: {TEXT};")
-        layout.addWidget(self.value_label)
+        value_row.addWidget(self.value_label, 0, Qt.AlignmentFlag.AlignBottom)
+        # Scale beside the value (e.g. "/ 100"); hidden when empty.
+        self.suffix_label = QLabel("")
+        self.suffix_label.setStyleSheet(f"font-size: 13px; color: {MUTED}; padding-bottom: 5px;")
+        self.suffix_label.hide()
+        value_row.addWidget(self.suffix_label, 0, Qt.AlignmentFlag.AlignBottom)
+        value_row.addStretch()
+        layout.addLayout(value_row)
         self.caption_label = QLabel(caption)
         self.caption_label.setObjectName("muted")
         self.caption_label.setStyleSheet(f"font-size: 10px; color: {MUTED};")
         self.caption_label.setWordWrap(True)
         layout.addWidget(self.caption_label)
+        # Optional emphasised detail line (the risk card's assessment source); hidden when empty.
+        self.detail_label = QLabel("")
+        self.detail_label.setObjectName("statDetail")
+        self.detail_label.setWordWrap(True)
+        self.detail_label.hide()
+        layout.addWidget(self.detail_label)
 
     def set_value(self, value: str, caption: str | None = None) -> None:
         self.value_label.setText(value)
         if caption is not None:
             self.caption_label.setText(caption)
+        self._describe()
+
+    def set_suffix(self, text: str) -> None:
+        self.suffix_label.setText(text)
+        self.suffix_label.setVisible(bool(text))
+        self._describe()
+
+    def set_detail(self, text: str) -> None:
+        self.detail_label.setText(text)
+        self.detail_label.setVisible(bool(text))
+        self._describe()
+
+    def _describe(self) -> None:
+        value = self.value_label.text()
+        if self.suffix_label.text():
+            value += " " + self.suffix_label.text()
+        parts = [value, self.caption_label.text()] + ([self.detail_label.text()] if self.detail_label.text() else [])
+        self.setAccessibleName(self.title_label.text().title())
+        self.setAccessibleDescription(" · ".join(parts))
+
+    def set_tone(self, tone: str) -> None:
+        """Border tone for the risk card ("none", "low", "uncertain", "high");
+        always paired with the level text, never colour alone."""
+        if self.property("tone") != tone:
+            self.setProperty("tone", tone)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+
+GAP_FILL_ALPHA = 30
+GAP_HATCH_ALPHA = 80
+
+
+def paint_gap_fill(painter: QPainter, rect: QRectF) -> None:
+    """Shaded, hatched fill marking time without a current assessment (chart and legend)."""
+    painter.fillRect(rect, _qcolor(UNSCORED, GAP_FILL_ALPHA))
+    painter.fillRect(rect, QBrush(_qcolor(UNSCORED, GAP_HATCH_ALPHA), Qt.BrushStyle.BDiagPattern))
 
 
 class RiskChart(QWidget):
-    """A bounded 60-second plot. No placeholder readings are generated."""
+    """A bounded 60-second plot of real assessment scores.
+
+    A ``None`` sample means "no current assessment": it is drawn as a labelled
+    gap, never as zero, and no line or fill crosses it. Threshold lines are
+    drawn only from thresholds recorded with an assessment; when none are known
+    the chart says so instead of substituting current settings. No placeholder
+    readings are generated.
+    """
+
+    WINDOW_SECONDS = 60
+    EMPTY_TEXT = "Live risk scores will appear here"
+    GAP_TEXT = "No current assessment"
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setMinimumHeight(180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.points: deque[tuple[float, int]] = deque(maxlen=2400)
-        self.threshold = 75
+        self.points: deque[tuple[float, int | None]] = deque(maxlen=2400)
+        self.uncertain_threshold: int | None = None
+        self.high_threshold: int | None = None
+        self.now_override: float | None = None   # fixed clock for deterministic tests/fixtures
+        self.setAccessibleName("Behavioural risk trend")
+        self._describe()
 
-    def add_point(self, score: int, timestamp: float | None = None) -> None:
-        timestamp = time.time() if timestamp is None else timestamp
-        self.points.append((timestamp, min(100, max(0, score))))
-        while self.points and self.points[0][0] < timestamp - 60:
+    def _now(self) -> float:
+        return time.time() if self.now_override is None else self.now_override
+
+    def add_point(self, score: int | None, timestamp: float | None = None) -> None:
+        timestamp = self._now() if timestamp is None else timestamp
+        self.points.append((timestamp, None if score is None else min(100, max(0, int(score)))))
+        while self.points and self.points[0][0] < timestamp - self.WINDOW_SECONDS:
             self.points.popleft()
+        self._describe()
         self.update()
+
+    def set_thresholds(self, uncertain: int | None, high: int | None) -> None:
+        if uncertain is None or high is None:
+            uncertain = high = None
+        if (uncertain, high) != (self.uncertain_threshold, self.high_threshold):
+            self.uncertain_threshold, self.high_threshold = uncertain, high
+            self._describe()
+            self.update()
 
     def clear(self) -> None:
         self.points.clear()
+        self.set_thresholds(None, None)
+        self._describe()
         self.update()
+
+    def visible_runs(self, now: float | None = None) -> list[tuple[str, float, float, list[tuple[float, int | None]]]]:
+        """Consecutive visible samples grouped as ("score" | "gap", start, end, samples).
+
+        A gap run ends where the next scored sample starts (or now)."""
+        now = self._now() if now is None else now
+        samples = [(ts, score) for ts, score in self.points if now - self.WINDOW_SECONDS <= ts <= now + 1]
+        runs: list[tuple[str, float, float, list]] = []
+        for ts, score in samples:
+            kind = "gap" if score is None else "score"
+            if runs and runs[-1][0] == kind:
+                runs[-1][3].append((ts, score))
+            else:
+                runs.append((kind, ts, ts, [(ts, score)]))
+        result = []
+        for index, (kind, start, _end, items) in enumerate(runs):
+            if kind == "gap":
+                end = runs[index + 1][1] if index + 1 < len(runs) else now
+            else:
+                end = items[-1][0]
+            result.append((kind, start, end, items))
+        return result
+
+    def _describe(self) -> None:
+        runs = self.visible_runs()
+        scored = [score for kind, _s, _e, items in runs if kind == "score" for _ts, score in items]
+        if not scored:
+            text = "No scored samples in the last 60 seconds."
+        else:
+            text = f"{len(scored)} scored samples in the last 60 seconds."
+            text += (f" Latest sample: score {scored[-1]}." if runs[-1][0] == "score"
+                     else " Latest sample: no current assessment.")
+        gap_seconds = sum(end - start for kind, start, end, _items in runs if kind == "gap")
+        if gap_seconds:
+            text += f" {gap_seconds:.0f} seconds without an assessment, shown as a gap, not zero."
+        if self.high_threshold is None:
+            text += " Recorded thresholds unavailable."
+        else:
+            text += f" Recorded thresholds: Uncertain {self.uncertain_threshold}, High {self.high_threshold}."
+        self.setAccessibleDescription(text)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -226,50 +347,167 @@ class RiskChart(QWidget):
         font = self.font()
         font.setPixelSize(9)
         painter.setFont(font)
-        for level in (0, 25, 50, 75, 100):
-            y = chart.bottom() - level / 100 * chart.height()
+
+        def y_for(value: float) -> float:
+            return chart.bottom() - value / 100 * chart.height()
+
+        for level in (0, 50, 100):
             painter.setPen(QPen(QColor(BORDER), 1, Qt.PenStyle.DotLine))
-            painter.drawLine(QPointF(chart.left(), y), QPointF(chart.right(), y))
+            painter.drawLine(QPointF(chart.left(), y_for(level)), QPointF(chart.right(), y_for(level)))
             painter.setPen(QColor(UNSCORED))
-            painter.drawText(QRectF(0, y - 7, 23, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(level))
-        threshold_y = chart.bottom() - self.threshold / 100 * chart.height()
-        painter.setPen(QPen(_qcolor(RISK_UNCERTAIN, 120), 1, Qt.PenStyle.DashLine))
-        painter.drawLine(QPointF(chart.left(), threshold_y), QPointF(chart.right(), threshold_y))
+            painter.drawText(QRectF(0, y_for(level) - 7, 23, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(level))
+        if self.high_threshold is not None:
+            for value, color, name in ((self.uncertain_threshold, RISK_UNCERTAIN, "Uncertain"),
+                                       (self.high_threshold, RISK_HIGH, "High")):
+                painter.setPen(QPen(_qcolor(color, 150), 1, Qt.PenStyle.DashLine))
+                painter.drawLine(QPointF(chart.left(), y_for(value)), QPointF(chart.right(), y_for(value)))
+                painter.setPen(QColor(color))
+                painter.drawText(QRectF(0, y_for(value) - 7, 23, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(value))
+                painter.drawText(QRectF(chart.right() - 90, y_for(value) - 15, 88, 13),
+                                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{name} {value}")
         for fraction, label in [(0, "60s ago"), (0.25, "45s"), (0.5, "30s"), (0.75, "15s"), (1, "Now")]:
             x = chart.left() + chart.width() * fraction
             painter.setPen(QColor(UNSCORED))
-            text_rect = QRectF(x - 24, chart.bottom() + 9, 48, 14)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, label)
-        now = time.time()
-        samples = [(ts, score) for ts, score in self.points if now - 60 <= ts <= now + 1]
-        if not samples:
+            painter.drawText(QRectF(x - 24, chart.bottom() + 9, 48, 14), Qt.AlignmentFlag.AlignCenter, label)
+        now = self._now()
+        runs = self.visible_runs(now)
+        if not any(kind == "score" for kind, *_rest in runs):
             painter.setPen(QColor(MUTED))
             font.setPixelSize(11)
             painter.setFont(font)
-            painter.drawText(chart, Qt.AlignmentFlag.AlignCenter, "Live risk scores will appear here")
+            painter.drawText(chart, Qt.AlignmentFlag.AlignCenter, self.EMPTY_TEXT)
             return
-        mapped = [QPointF(chart.left() + (ts - now + 60) / 60 * chart.width(), chart.bottom() - score / 100 * chart.height()) for ts, score in samples]
+
+        def x_for(ts: float) -> float:
+            return chart.left() + (ts - now + self.WINDOW_SECONDS) / self.WINDOW_SECONDS * chart.width()
+
         painter.save()
         painter.setClipRect(chart.adjusted(-2, -2, 2, 2))
-        line = QPainterPath(mapped[0])
-        for point in mapped[1:]:
-            line.lineTo(point)
-        fill = QPainterPath(line)
-        fill.lineTo(mapped[-1].x(), chart.bottom())
-        fill.lineTo(mapped[0].x(), chart.bottom())
-        fill.closeSubpath()
-        gradient = QLinearGradient(0, chart.top(), 0, chart.bottom())
-        gradient.setColorAt(0, _qcolor(MINT, 70))
-        gradient.setColorAt(1, _qcolor(MINT, 1))
-        painter.fillPath(fill, gradient)
-        painter.setPen(QPen(QColor(MINT), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPath(line)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(_qcolor(MINT, 35))
-        painter.drawEllipse(mapped[-1], 7, 7)
-        painter.setBrush(QColor(MINT))
-        painter.drawEllipse(mapped[-1], 3, 3)
+        for kind, start, end, items in runs:
+            if kind == "gap":
+                band = QRectF(QPointF(x_for(start), chart.top()), QPointF(max(x_for(end), x_for(start) + 3), chart.bottom()))
+                paint_gap_fill(painter, band)
+                if band.width() >= 120:
+                    painter.setPen(QColor(MUTED))
+                    font.setPixelSize(10)
+                    painter.setFont(font)
+                    painter.drawText(band, Qt.AlignmentFlag.AlignCenter, self.GAP_TEXT)
+                continue
+            mapped = [QPointF(x_for(ts), y_for(score)) for ts, score in items]
+            line = QPainterPath(mapped[0])
+            for point in mapped[1:]:
+                line.lineTo(point)
+            fill = QPainterPath(line)
+            fill.lineTo(mapped[-1].x(), chart.bottom())
+            fill.lineTo(mapped[0].x(), chart.bottom())
+            fill.closeSubpath()
+            gradient = QLinearGradient(0, chart.top(), 0, chart.bottom())
+            gradient.setColorAt(0, _qcolor(MINT, 70))
+            gradient.setColorAt(1, _qcolor(MINT, 1))
+            painter.fillPath(fill, gradient)
+            painter.setPen(QPen(QColor(MINT), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(line)
+            if len(mapped) == 1:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(MINT))
+                painter.drawEllipse(mapped[0], 2.5, 2.5)
+        kind, _start, _end, items = runs[-1]
+        if kind == "score":
+            last = QPointF(x_for(items[-1][0]), y_for(items[-1][1]))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_qcolor(MINT, 35))
+            painter.drawEllipse(last, 7, 7)
+            painter.setBrush(QColor(MINT))
+            painter.drawEllipse(last, 3, 3)
         painter.restore()
+
+
+class ChartLegend(QWidget):
+    """Persistent legend for RiskChart; wraps onto extra rows at narrow widths.
+
+    It explains the marks only; it carries no data and never implies that a
+    threshold or sample exists."""
+
+    ITEMS = (("score", "Observed score"), ("threshold", "Recorded thresholds"),
+             ("gap", "No current assessment (gap, not zero)"))
+    ROW_HEIGHT = 18
+    SWATCH = 18
+    TEXT_GAP = 6
+    ITEM_SPACING = 18
+    DESCRIPTION = ("Chart legend. Solid mint line: observed scores. Dashed lines: thresholds recorded with an "
+                   "assessment, drawn only when recorded. Shaded, hatched band: time without a current assessment; "
+                   "it is a gap, not a zero score.")
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setMinimumHeight(self.ROW_HEIGHT)
+        self.setAccessibleName("Chart legend")
+        self.setAccessibleDescription(self.DESCRIPTION)
+
+    def _legend_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        return font
+
+    def item_positions(self, width: int) -> tuple[list[tuple[str, str, int, int, int]], int]:
+        """(kind, text, x, y, item width) per item and the total height for ``width``."""
+        metrics = QFontMetrics(self._legend_font())
+        x = y = 0
+        placed = []
+        for kind, text in self.ITEMS:
+            item_width = self.SWATCH + self.TEXT_GAP + metrics.horizontalAdvance(text)
+            if x > 0 and x + item_width > width:
+                x, y = 0, y + self.ROW_HEIGHT
+            placed.append((kind, text, x, y, item_width))
+            x += item_width + self.ITEM_SPACING
+        return placed, y + self.ROW_HEIGHT
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self.item_positions(width)[1]
+
+    def sizeHint(self) -> QSize:
+        placed, _height = self.item_positions(10_000)
+        return QSize(placed[-1][2] + placed[-1][4], self.ROW_HEIGHT)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.ROW_HEIGHT)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        height = self.heightForWidth(self.width())
+        if self.minimumHeight() != height:
+            self.setMinimumHeight(height)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self._legend_font())
+        for kind, text, x, y, _width in self.item_positions(self.width())[0]:
+            mid = y + self.ROW_HEIGHT / 2
+            if kind == "score":
+                painter.setPen(QPen(QColor(MINT), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(x + 1, mid), QPointF(x + self.SWATCH - 1, mid))
+            elif kind == "threshold":
+                half = self.SWATCH / 2
+                for offset, color in ((0, RISK_UNCERTAIN), (half, RISK_HIGH)):
+                    painter.setPen(QPen(QColor(color), 1.5, Qt.PenStyle.DashLine))
+                    painter.drawLine(QPointF(x + offset, mid), QPointF(x + offset + half - 1, mid))
+            else:
+                swatch = QRectF(x, mid - 5, self.SWATCH, 10)
+                paint_gap_fill(painter, swatch)
+                painter.setPen(QPen(_qcolor(UNSCORED, 120), 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(swatch)
+            painter.setPen(QColor(MUTED))
+            painter.drawText(QRectF(x + self.SWATCH + self.TEXT_GAP, y, 10_000, self.ROW_HEIGHT),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
 
 class RiskGauge(QWidget):
@@ -309,11 +547,23 @@ class RiskGauge(QWidget):
         painter.drawText(circle.adjusted(0, 42, 0, 0), Qt.AlignmentFlag.AlignCenter, self.level.upper())
 
 
-class SignalMeter(QWidget):
+class SignalMeter(QFrame):
+    """One indicator meter. Keyboard focusable (Tab) with a visible focus ring;
+    ``detail_requested`` carries the meter on focus-in (and on new evidence
+    while focused) and ``None`` on focus-out, so the window can show the same
+    measured evidence that the hover tooltip shows."""
+
+    detail_requested = Signal(object)
+
     def __init__(self, name: str, parent: QWidget | None = None):
         super().__init__(parent)
+        self.setObjectName("signalMeter")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(name)
+        self.name = name
+        self.detail = ""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(6, 4, 6, 5)
         layout.setSpacing(6)
         top = QHBoxLayout()
         self.name_label = QLabel(name)
@@ -336,8 +586,23 @@ class SignalMeter(QWidget):
         self.value_label.setText("Unavailable" if not available else "Descriptive" if maximum == 0 else f"{points} / {maximum}")
         if value:
             detail = value + "\n" + detail
+        self.detail = detail
         self.setToolTip(detail)
         self.setAccessibleDescription(detail)
+        if self.hasFocus():
+            self.detail_requested.emit(self)
+
+    def detail_text(self) -> str:
+        """The keyboard-visible detail: indicator name, displayed value and measured evidence."""
+        return f"{self.name} · {self.value_label.text()}\n{self.detail}"
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.detail_requested.emit(self)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.detail_requested.emit(None)
 
 
 def section_header(title: str, subtitle: str = "") -> QWidget:
@@ -458,7 +723,8 @@ class NavButton(QPushButton):
 
 
 _PILL_ICON = {"info": ("info", CYAN), "planned": ("info", VIOLET),
-              "success": ("check", MINT), "warning": ("warning", RISK_UNCERTAIN)}
+              "success": ("check", MINT), "warning": ("warning", RISK_UNCERTAIN),
+              "neutral": ("info", UNSCORED), "danger": ("warning", RISK_HIGH)}
 
 
 class StatusPill(QFrame):
@@ -474,13 +740,31 @@ class StatusPill(QFrame):
         layout.setContentsMargins(9, 4, 11, 4)
         layout.setSpacing(6)
         asset, color = _PILL_ICON[tone]
-        layout.addWidget(Icon("info", 14, color, asset=asset))
+        self.icon = Icon("info", 14, color, asset=asset)
+        layout.addWidget(self.icon)
         self.text_label = QLabel(text)
         self.text_label.setObjectName("statusPillText")
         self.text_label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.text_label)
         self.setAccessibleName(text)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+    def set_status(self, text: str, tone: str) -> None:
+        """Change text and tone together (text always accompanies the colour)."""
+        if tone not in _PILL_ICON:
+            raise ValueError(f"Unknown status tone: {tone!r}")
+        self.text_label.setText(text)
+        self.setAccessibleName(text)
+        if self.property("tone") != tone:
+            self.setProperty("tone", tone)
+            asset, color = _PILL_ICON[tone]
+            self.icon.asset = asset
+            self.icon.color = color
+            self.icon._load()
+            self.icon.update()
+            for widget in (self, self.text_label):
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
 
 
 class EmptyState(QFrame):
