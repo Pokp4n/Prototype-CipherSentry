@@ -33,7 +33,7 @@ EXPECTED_PAGES = [
     ("overview", "Overview", "monitor", 0, True),
     ("file_activity", "File Activity", "monitor", 1, True),
     ("alerts", "Security Alerts", "monitor", 4, True),
-    ("investigation", "Investigation", "investigate", 5, False),
+    ("investigation", "Investigation", "investigate", 5, True),     # M7-C.1 (OD-7: was False)
     ("learning", "Learning Centre", "learn", 6, False),
     ("simulation", "Simulation Lab", "learn", 2, True),
     ("settings", "Settings", "configure", 3, True),
@@ -97,7 +97,7 @@ def test_registry_has_seven_destinations_in_design_order_and_historical_indices(
                                              3: "settings", 4: "alerts"}
     assert [p.stack_index for p in navigation.pages_in_stack_order()] == list(range(7))
     planned = {p.key: p.planned_stage for p in navigation.PAGES if not p.implemented}
-    assert planned == {"investigation": "M7-C.1", "learning": "M7-C.2"}
+    assert planned == {"learning": "M7-C.2"}                          # M7-C.1 implemented (OD-7)
 
 
 @pytest.mark.parametrize("target", BAD_TARGETS)
@@ -169,7 +169,7 @@ def test_status_badge_text_is_unchanged(shell):
 # --- honest planned pages -----------------------------------------------------
 
 @pytest.mark.parametrize("key, stage, buttons", [
-    ("investigation", "M7-C.1", {"Open File Activity", "Open Security Alerts"}),
+    # M7-C.1 (OD-7): Investigation is implemented and no longer a planned placeholder.
     ("learning", "M7-C.2", set()),
 ])
 def test_planned_pages_are_labelled_and_contain_no_data_or_functional_controls(shell, key, stage, buttons):

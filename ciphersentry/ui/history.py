@@ -47,8 +47,8 @@ NO_EVENTS_TITLE = "No file activity recorded yet"
 NO_EVENTS_BODY = "Stored observations appear here after folder monitoring or a Simulation Lab run records them."
 NO_MATCH_TITLE = "No matching activity"
 NO_MATCH_BODY = "No record in the latest 500 matches the search and risk filter."
-INVESTIGATION_NOTE = ("A detailed Investigation workspace (risk breakdown, file intelligence and response audit) "
-                      "is planned for stage M7-C.1. It is not available yet.")
+INVESTIGATION_NOTE = ("Open in Investigation shows the selected stored record in five read-only sections; a "
+                      "section without recorded evidence says why.")
 REVIEW_NOTE = ("Marking this alert as reviewed records your acknowledgement only. It does not resolve an incident, "
                "change the current risk assessment or trigger a protective action.")
 # Page-specific privacy notices (M7-B.3 UX refinement R1). File Activity has a technical record;
@@ -71,7 +71,7 @@ NEXT_STEP_SHORT = "Review the Evidence and Response tabs. If you are concerned, 
 STATUS_GLANCE = {"Open": "Open · not yet reviewed", "Reviewed": "Reviewed · acknowledged, not resolved"}
 TECHNICAL_RECORD_NOTE = ("Original stored record, shown as recorded. It can contain full paths and personal "
                          "directory names.")
-SUPPLEMENTARY_NOTE = "Supplementary measurements are shown in detail in the planned Investigation workspace (M7-C.1)."
+SUPPLEMENTARY_NOTE = "Supplementary measurements are shown in detail in Investigation (File Intelligence)."
 ENTROPY_SCOPE = {
     "folder": "Sampled from at most the first 64 KiB of the file by the folder monitor; not a whole-file measurement.",
     "lab": "Reported by the Simulation Lab worker's cooperative telemetry.",

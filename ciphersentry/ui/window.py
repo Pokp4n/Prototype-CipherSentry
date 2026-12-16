@@ -32,6 +32,8 @@ from .history import (
     TECHNICAL_RECORD_NOTE, VIEW_EVIDENCE, AlertView, EventRecordView, display_path, display_text, format_time,
     search_text,
 )
+from .investigation import ALERT, ETW_LOOKUP_LIMIT, EVENT, TECHNICAL_ALERT_HEADING
+from .investigation_page import InvestigationPage
 from .navigation import (
     GROUPS, PAGE_BY_INDEX, PAGE_BY_KEY, PAGES, PLANNED_DESCRIPTION, PageSpec, accent_for,
     pages_in_stack_order, resolve_page_key,
@@ -223,7 +225,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         builders = {"overview": self._overview, "file_activity": self._events_page,
                     "simulation": self._lab_page, "settings": self._settings_page,
-                    "alerts": self._alerts_page}
+                    "alerts": self._alerts_page, "investigation": self._investigation_page}
         self.planned_pages: dict[str, EmptyState] = {}
         # Historical insertion order is preserved (see navigation.py).
         for spec in pages_in_stack_order():
@@ -261,6 +263,62 @@ class MainWindow(QMainWindow):
         layout.addWidget(state)
         layout.addStretch()
         return page
+
+    def _investigation_page(self) -> QWidget:
+        """M7-C.1: read-only workspace for one pinned stored record (presentation only)."""
+        self.investigation_page = InvestigationPage()
+        self.investigation_page.navigate_requested.connect(self.navigate)
+        self.investigation_page.original_requested.connect(self.show_investigation_original)
+        return self.investigation_page
+
+    def open_investigation(self, kind: str, record: dict) -> None:
+        """Pin a copy of one stored record in Investigation and show the page. Events also use the
+        existing bounded ETW audit lookup (latest 100, exact folder-event ID only). Navigation
+        only: no controller action, acknowledgement or change to any record."""
+        if kind not in (EVENT, ALERT) or not isinstance(record, dict):
+            return
+        pinned = json.loads(json.dumps(record, default=str))
+        candidates = self.controller.store.recent_etw_candidates(ETW_LOOKUP_LIMIT) if kind == EVENT else None
+        self.investigation_page.show_record(kind, pinned, candidates)
+        self.navigate("investigation")
+
+    def open_selected_event_investigation(self) -> None:
+        """UXR-4: only the record that is both highlighted and displayed is opened."""
+        record = self._selected_event_record()
+        if record is None or record["id"] != self._event_detail_id:
+            self._show_selected_event()
+            return
+        self.open_investigation(EVENT, record)
+
+    def open_selected_alert_investigation(self) -> None:
+        """UXR-4: only the alert that is both highlighted and displayed is opened; never acknowledged."""
+        row = self._selected_row(self.alerts_table)
+        record = self.alerts_table.item(row, 0).data(Qt.ItemDataRole.UserRole) if row is not None else None
+        if record is None or self._alert_detail_key != (record["id"], record["status"]):
+            self.show_selected_alert()
+            return
+        self.open_investigation(ALERT, record)
+
+    def show_investigation_original(self) -> None:
+        page = self.investigation_page
+        if page.record is None:
+            return
+        if page.kind == EVENT:
+            self.show_record_details(page.record)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Original alert record")
+        dialog.resize(760, 600)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addWidget(label(f"{TECHNICAL_ALERT_HEADING} · {page.view.identity}", "sectionTitle"))
+        layout.addWidget(label(TECHNICAL_RECORD_NOTE, "privacyNote", True))
+        details = QTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(json.dumps(page.record, indent=2, ensure_ascii=False, default=str))
+        layout.addWidget(details)
+        layout.addWidget(button("Close", dialog.accept, "primary"))
+        dialog.exec()
 
     def _overview(self) -> QWidget:
         page = QWidget()
@@ -576,7 +634,8 @@ class MainWindow(QMainWindow):
         for first, second in ((self.search, self.risk_filter), (self.risk_filter, self.activity_export_button),
                               (self.activity_export_button, self.events_table),
                               (self.events_table, self.view_evidence_button),
-                              (self.view_evidence_button, self.technical_record_button)):
+                              (self.view_evidence_button, self.technical_record_button),
+                              (self.technical_record_button, self.event_investigation_button)):
             QWidget.setTabOrder(first, second)
         return page
 
@@ -595,6 +654,12 @@ class MainWindow(QMainWindow):
         heading.addStretch()
         heading.addWidget(self.technical_record_button)
         inner.addLayout(heading)
+        # M7-C.1: opens the selected stored record (by ID) in Investigation; navigation only.
+        self.event_investigation_button = button("Open in Investigation", self.open_selected_event_investigation)
+        self.event_investigation_button.setAccessibleDescription(
+            "Opens the selected stored record in the read-only Investigation workspace.")
+        self.event_investigation_button.hide()
+        inner.addLayout(row(self.event_investigation_button, stretch=True))
         self.event_detail_placeholder = label(EVENT_PLACEHOLDER, "muted", True)
         inner.addWidget(self.event_detail_placeholder)
         body = QWidget()
@@ -752,6 +817,7 @@ class MainWindow(QMainWindow):
             self._event_detail_id = None
             self.event_detail_scroll.hide()
             self.technical_record_button.hide()
+            self.event_investigation_button.hide()
             self.event_detail_placeholder.show()
             self._update_selection_strip()
             self._detail_fit_timer.start()
@@ -772,6 +838,7 @@ class MainWindow(QMainWindow):
         self.event_detail_placeholder.hide()
         self.event_detail_scroll.show()
         self.technical_record_button.show()
+        self.event_investigation_button.show()
         self._update_selection_strip()
         self._fit_event_detail()
         self._detail_fit_timer.start()     # once more after the new rows have their final widths
@@ -1053,6 +1120,12 @@ class MainWindow(QMainWindow):
         self.acknowledge_button.setEnabled(False)
         self.acknowledge_button.setAccessibleDescription(REVIEW_NOTE)
         self.alert_review_note = label(REVIEW_NOTE, "privacyNote", True)
+        # M7-C.1: navigation only; it never acknowledges the alert.
+        self.alert_investigation_button = button("Open in Investigation", self.open_selected_alert_investigation)
+        self.alert_investigation_button.setEnabled(False)
+        self.alert_investigation_button.setAccessibleDescription(
+            "Opens the selected stored alert in the read-only Investigation workspace. It does not mark the alert "
+            "as reviewed.")
         action_row = row(self.acknowledge_button, self.alert_review_note)
         action_row.setStretch(1, 1)
         action_row.setAlignment(self.acknowledge_button, Qt.AlignmentFlag.AlignTop)
@@ -1106,12 +1179,15 @@ class MainWindow(QMainWindow):
         self.alert_tabs.addTab(self._scrolling(response), "Response")
         self.alert_tabs.hide()
         detail_layout.addWidget(self.alert_tabs, 1)
+        # M7-C.1: its own row after the tabs (follows them in tab order), so it is never clipped at minimum width.
+        detail_layout.addLayout(row(self.alert_investigation_button, stretch=True))
         detail_layout.addWidget(label(INVESTIGATION_NOTE, "privacyNote", True))
         detail_layout.addWidget(label(ALERTS_PRIVACY_NOTE, "privacyNote", True))   # R1: page-specific
         body.addWidget(detail, 3)
         layout.addLayout(body, 1)
         QWidget.setTabOrder(self.alerts_table, self.acknowledge_button)            # UX8
         QWidget.setTabOrder(self.acknowledge_button, self.alert_tabs)
+        QWidget.setTabOrder(self.alert_tabs, self.alert_investigation_button)
         return page
 
     def _fit_alert_details(self, _size=None) -> None:
@@ -1646,6 +1722,7 @@ class MainWindow(QMainWindow):
         if item is None:
             self.acknowledge_button.setEnabled(False)
             self.acknowledge_button.setText("Mark as reviewed")
+            self.alert_investigation_button.setEnabled(False)
             self.alert_details.clear()
             self._alert_detail_key = None
             self.alert_header.hide()
@@ -1657,6 +1734,7 @@ class MainWindow(QMainWindow):
         is_open = record["status"] == "open"
         self.acknowledge_button.setEnabled(is_open)
         self.acknowledge_button.setText("Mark as reviewed" if is_open else "Reviewed")
+        self.alert_investigation_button.setEnabled(True)
         key = (record["id"], record["status"])
         if key == self._alert_detail_key:
             return
@@ -1771,7 +1849,10 @@ class MainWindow(QMainWindow):
         item = table.item(index, 0)
         if item is None:
             return
-        record = item.data(Qt.ItemDataRole.UserRole)
+        self.show_record_details(item.data(Qt.ItemDataRole.UserRole))
+
+    def show_record_details(self, record: dict) -> None:
+        """The original stored event record, read-only (File Activity and Investigation)."""
         dialog = QDialog(self)
         dialog.setWindowTitle("Behavioural evidence")
         dialog.resize(760, 600)

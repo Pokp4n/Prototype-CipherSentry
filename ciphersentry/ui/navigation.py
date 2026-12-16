@@ -55,11 +55,7 @@ PAGES: tuple[PageSpec, ...] = (
     PageSpec("alerts", "Security Alerts", "monitor", "security_alerts", "shield", 4,
              "Security Alerts", "Understand suspicious assessments and decide what to review next."),
     PageSpec("investigation", "Investigation", "investigate", "investigation", "file", 5,
-             "Investigation", "Planned for M7-C.1. Not yet implemented.",
-             implemented=False, planned_stage="M7-C.1",
-             planned_body=("The five-tab investigation workspace is planned for M7-C.1. Until then, stored "
-                           "evidence for a record can be opened from File Activity (double-click a row), and "
-                           "alert evidence is shown in Security Alerts.")),
+             "Investigation", "Examine one stored record's recorded evidence, read-only."),
     PageSpec("learning", "Learning Centre", "learn", "learning_centre", "file", 6,
              "Learning Centre", "Planned for M7-C.2. Not yet implemented.",
              implemented=False, planned_stage="M7-C.2",

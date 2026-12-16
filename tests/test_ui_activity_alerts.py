@@ -212,14 +212,16 @@ def test_selected_record_shows_stored_evidence_and_placeholder_otherwise(ui):
     assert rows.value("Move source") == history.NOT_RECORDED                         # not recorded, not guessed
 
 
-def test_no_open_investigation_buttons_or_cross_links(ui):
+def test_open_in_investigation_is_the_only_investigation_cross_link(ui):
     app, create = ui
     _controller, window = create()
     open_activity(app, window)
-    # The sidebar's Investigation destination is navigation, not an alert/record action.
-    pages = [window.stack.widget(PAGE_BY_KEY[key].stack_index) for key in ("file_activity", "alerts")]
-    texts = [b.text() for page in pages for b in page.findChildren(QPushButton)]
-    assert texts and not any("investigat" in text.lower() for text in texts), texts      # B3-D3
+    # M7-C.1 (OD-7) supersedes B3-D3: each page now has exactly one "Open in Investigation" action
+    # (navigation only, by record identity); no other record cross-link exists.
+    for key in ("file_activity", "alerts"):
+        page = window.stack.widget(PAGE_BY_KEY[key].stack_index)
+        texts = [b.text() for b in page.findChildren(QPushButton)]
+        assert [t for t in texts if "investigat" in t.lower()] == ["Open in Investigation"], (key, texts)
 
 
 def test_search_matches_original_and_displayed_paths_and_filters_clear_selection(ui, monkeypatch):

@@ -947,3 +947,55 @@ class EvidenceBar(QWidget):
         self.setAccessibleDescription(status + (f" · {detail}" if detail else ""))
         if detail:
             self.setToolTip(detail)
+
+
+# --- M7-C.1 Investigation ---------------------------------------------------------
+
+class BlockStrip(QWidget):
+    """Stored per-block comparison statuses of block-entropy-v1 evidence, one cell
+    per *stored* block (at most 16 x 4 KiB). Only the statuses supplied are drawn:
+    no bins, values or cells are synthesised, and an empty list draws nothing.
+    Colour is a visual aid only; each cell also carries a letter, and the full
+    status list is the accessible description and tooltip."""
+
+    STATUS_STYLE = {"changed": (CYAN, "C"), "unchanged": (UNSCORED, "U"), "length_changed": (VIOLET, "L"),
+                    "before_only": (MUTED, "B"), "after_only": (MINT, "A")}
+    LEGEND = "C changed · U unchanged · L length changed · B before only · A after only"
+    MAX_CELLS = 16
+
+    def __init__(self, statuses, parent: QWidget | None = None):
+        super().__init__(parent)
+        values = statuses if isinstance(statuses, (list, tuple)) else ()
+        self.statuses = tuple(str(item) for item in values[:self.MAX_CELLS])
+        self.setMinimumHeight(30)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        description = "; ".join(f"block {index + 1} {status.replace('_', ' ')}"
+                                for index, status in enumerate(self.statuses)) or "No stored block statuses"
+        self.setAccessibleName("Stored block statuses")
+        self.setAccessibleDescription(description)
+        self.setToolTip(description)
+
+    def sizeHint(self) -> QSize:
+        return QSize(max(1, len(self.statuses)) * 30, 30)
+
+    def paintEvent(self, _event) -> None:
+        if not self.statuses:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        gap = 3.0
+        count = len(self.statuses)
+        width = min(44.0, (self.width() - gap * (count - 1)) / count)
+        font = QFont(painter.font())
+        font.setPixelSize(10)
+        font.setBold(True)
+        painter.setFont(font)
+        for index, status in enumerate(self.statuses):
+            color, letter = self.STATUS_STYLE.get(status, (BORDER, "?"))
+            rect = QRectF(index * (width + gap), 1, width, self.height() - 2)
+            painter.setPen(QPen(_qcolor(color, 230), 1))
+            painter.setBrush(_qcolor(color, 70))
+            painter.drawRoundedRect(rect, 4, 4)
+            painter.setPen(_qcolor(TEXT))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, letter)
+        painter.end()
