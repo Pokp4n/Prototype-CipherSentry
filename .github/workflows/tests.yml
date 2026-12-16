@@ -32,6 +32,98 @@ jobs:
       - run: python -m pip check
       - name: Check Qt runtime imports
         run: python -c "from PySide6.QtWidgets import QApplication; from PySide6.QtTest import QTest; print('Qt runtime imports OK')"
+      # Reference fonts for the Qt layout regression tests (test environment only).
+      # Qt offscreen on Windows finds no fonts unless QT_QPA_FONTDIR is set; Ubuntu has no Segoe UI.
+      - name: Configure Windows system fonts for Qt offscreen (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fonts = Join-Path $env:WINDIR 'Fonts'
+          if (-not (Test-Path -LiteralPath (Join-Path $fonts 'segoeui.ttf') -PathType Leaf)) {
+            Write-Error 'Segoe UI (segoeui.ttf) was not found in the runner Windows Fonts directory.'
+            exit 1
+          }
+          "QT_QPA_FONTDIR=$fonts" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output 'QT_QPA_FONTDIR now points at the runner Windows Fonts directory for later steps.'
+      - name: Provision Selawik reference font (Ubuntu)
+        if: runner.os == 'Linux'
+        env:
+          # Official Microsoft Selawik release 1.01 (tag commit b65ff9ce7c4673e75ec5c622924a6b6f61f2f876),
+          # SIL Open Font License 1.1. Downloaded for this job only, never committed; pinned by SHA-256.
+          SELAWIK_URL: https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip
+          SELAWIK_ZIP_SHA256: 3f62c51e05e3b5a1e6241cf92a371f0be2ea1183aa87b30718bbd40832a8d423
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/selawik"
+          fonts="$HOME/.local/share/fonts/selawik"
+          mkdir -p "$work" "$fonts" "$HOME/.config/fontconfig"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            -o "$work/Selawik_Release.zip" "$SELAWIK_URL"
+          echo "$SELAWIK_ZIP_SHA256  $work/Selawik_Release.zip" | sha256sum --check --strict -
+          # Regular, Semibold and Bold cover the theme's weights (400-700); nothing else is installed.
+          unzip -j -o -q "$work/Selawik_Release.zip" selawk.ttf selawksb.ttf selawkb.ttf -d "$fonts"
+          cd "$fonts"
+          sha256sum --check --strict - <<'SUMS'
+          e9d98518d8ac2817782a9a382430463a2e0793ea68350b695bb727d9a830ee1c  selawk.ttf
+          0a9e9d0549a10f24bef9b3a29e06fe6e0b5c21e7a784c503b048a307841a7783  selawksb.ttf
+          f0db5e174a90e0956ad7d2844bdca1d5e6da92ec65b2c04e57ba9b180668c904  selawkb.ttf
+          SUMS
+          # Resolve the theme's first-choice family, Segoe UI, to Selawik in this job only.
+          cat > "$HOME/.config/fontconfig/fonts.conf" <<'XML'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+          <fontconfig>
+            <alias binding="same">
+              <family>Segoe UI</family>
+              <prefer><family>Selawik</family></prefer>
+            </alias>
+          </fontconfig>
+          XML
+          if ! command -v fc-cache >/dev/null; then
+            sudo apt-get install --no-install-recommends -y fontconfig
+          fi
+          fc-cache -f "$fonts"
+          echo "fc-match 'Segoe UI': $(fc-match 'Segoe UI')"
+          echo "Selawik version: $(fc-query --format '%{family[0]} %{style[0]} %{fontversion}\n' "$fonts/selawk.ttf")"
+      - name: Check Qt font environment
+        shell: bash
+        env:
+          CI_EXPECTED_UI_FONT: ${{ runner.os == 'Windows' && 'Segoe UI' || 'Selawik' }}
+        run: |
+          python - <<'PY'
+          import os, platform, sys
+          import PySide6
+          from PySide6.QtCore import qVersion
+          from PySide6.QtGui import QFontDatabase, QFontInfo, QFontMetrics
+          from PySide6.QtWidgets import QApplication, QTableWidget
+          from ciphersentry.ui.theme import BODY_FONT, STYLESHEET
+
+          expected = os.environ["CI_EXPECTED_UI_FONT"]
+          app = QApplication([])
+          print(f"OS: {platform.system()} {platform.release()}; Python {platform.python_version()}")
+          print(f"Qt {qVersion()}; PySide6 {PySide6.__version__}; QPA platform {app.platformName()!r} "
+                f"(QT_QPA_PLATFORM={os.environ.get('QT_QPA_PLATFORM')!r})")
+          font_dir = os.environ.get("QT_QPA_FONTDIR")
+          print(f"QT_QPA_FONTDIR: {'unset' if font_dir is None else 'set; directory exists: ' + str(os.path.isdir(font_dir))}")
+          if font_dir is not None and not os.path.isdir(font_dir):
+              sys.exit("FAIL: QT_QPA_FONTDIR is set but is not a directory.")
+          families = QFontDatabase.families()
+          print(f"Font families available to Qt: {len(families)}")
+          if not families:
+              sys.exit("FAIL: Qt found no fonts, so layout tests would not be representative.")
+          app.setStyleSheet(STYLESHEET)
+          table = QTableWidget(1, 1)
+          table.ensurePolished()
+          info = QFontInfo(table.font())
+          print(f"Requested theme body families: {[f.strip().strip(chr(34)) for f in BODY_FONT.split(',')]}")
+          print(f"Resolved table font: {info.family()!r} at {info.pixelSize()} px; expected {expected!r}")
+          metrics = QFontMetrics(table.font())
+          for text in ("Folder", "Folder monitoring", "55  Elevated (legacy)", "100  Uncertain", "00:00:00"):
+              print(f"  advance({text!r}) = {metrics.horizontalAdvance(text)} px")
+          if info.family() != expected:
+              sys.exit(f"FAIL: the theme body font resolved to {info.family()!r}, not {expected!r}.")
+          print("Font preflight passed.")
+          PY
       - run: python -m pytest -q -ra --tb=short --junitxml=test-results.xml
       - name: Summarize test results
         if: always()
