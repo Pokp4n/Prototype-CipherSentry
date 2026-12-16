@@ -45,9 +45,13 @@ PAGE_PADDING = 28
 # Inter is preferred by the design but is not bundled; Segoe UI / DejaVu Sans
 # are the fallbacks. The Inter-first stack is applied to shell text only, so
 # body text on the existing pages keeps its current metrics until each page's
-# own M7 stage.
-SHELL_FONT = '"Inter", "Segoe UI", "DejaVu Sans", sans-serif'
-BODY_FONT = '"Segoe UI", "DejaVu Sans", sans-serif'
+# own M7 stage. Selawik (Microsoft's open-source Segoe UI fallback; not bundled,
+# not identical) is listed explicitly after Segoe UI: Qt matches the families
+# in order, so where Segoe UI is absent and Selawik is installed (the Ubuntu CI
+# reference font) Selawik is chosen ahead of DejaVu Sans. Windows still
+# resolves Segoe UI first.
+SHELL_FONT = '"Inter", "Segoe UI", "Selawik", "DejaVu Sans", sans-serif'
+BODY_FONT = '"Segoe UI", "Selawik", "DejaVu Sans", sans-serif'
 MONO_FONT = '"Consolas", "DejaVu Sans Mono", monospace'
 
 
