@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QCloseEvent, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
     QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -36,6 +36,8 @@ from .investigation import ALERT, ETW_LOOKUP_LIMIT, EVENT, TECHNICAL_ALERT_HEADI
 from .investigation_page import InvestigationPage
 from .learning_content import LINK_TARGETS
 from .learning_page import LearningPage
+from .simulation import lab_view
+from .simulation_page import SimulationLabPage
 from .navigation import (
     GROUPS, PAGE_BY_INDEX, PAGE_BY_KEY, PAGES, PLANNED_DESCRIPTION, PageSpec, accent_for,
     pages_in_stack_order, resolve_page_key,
@@ -44,7 +46,7 @@ from .theme import (
     ACCENTS, MINT, MUTED, RISK_HIGH, RISK_LOW, RISK_UNCERTAIN, SIDEBAR_WIDTH, toast_style,
 )
 from .widgets import (
-    BrandMark, ChartLegend, EmptyState, EvidenceBar, Icon, KeyValueList, NavButton, RiskChart, RiskGauge,
+    BrandMark, ChartLegend, EmptyState, EvidenceBar, Icon, KeyValueList, NavButton, RiskChart,
     ShieldMark, SignalMeter, StatCard, StatusPill,
 )
 
@@ -878,90 +880,32 @@ class MainWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def _lab_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(18)
-        introduction, intro = panel()
-        intro.addLayout(row(Icon("flask", 26, MINT), label("A safe place to test your hypothesis.", "heroTitle")))
-        intro.addWidget(label("Each run creates 60 disposable fixtures in a new lab folder. Compare a high-entropy modification burst with ordinary bulk edits or legitimate ZIP creation, then inspect the evidence behind each decision.", "subtitle", True))
-        intro.addWidget(label("Only CipherSentry's verified child worker can be paused. Existing user files are never used as simulation targets.", "muted", True))
-        self.lab_mode_label = label("Alert-only mode · simulations run without automatic process actions.", "bodyStrong", True)
-        intro.addWidget(self.lab_mode_label)
-        layout.addWidget(introduction)
-        scenarios = QHBoxLayout()
-        scenarios.setSpacing(18)
-        suspicious, suspicious_layout = panel()
-        suspicious_layout.addWidget(label("01  /  SUSPICIOUS WORKLOAD", "eyebrow"))
-        suspicious_layout.addWidget(label("Rapid modification burst", "sectionTitle"))
-        suspicious_layout.addWidget(label("Generated files are rewritten with deterministic high-entropy bytes and renamed across four directories. This exercises multiple signals without malware or encryption.", "muted", True))
-        self.suspicious_button = button("Run suspicious scenario  →", lambda: self.controller.start_lab("suspicious"), "primary")
-        suspicious_layout.addWidget(self.suspicious_button)
-        scenarios.addWidget(suspicious, 1)
-        benign, benign_layout = panel()
-        benign_layout.addWidget(label("02  /  BENIGN WORKLOAD", "eyebrow"))
-        benign_layout.addWidget(label("Ordinary bulk text edits", "sectionTitle"))
-        benign_layout.addWidget(label("Generated text files are updated rapidly across the same directories. High I/O alone should remain below the default containment threshold.", "muted", True))
-        self.benign_button = button("Run benign scenario  →", lambda: self.controller.start_lab("benign"))
-        benign_layout.addWidget(self.benign_button)
-        scenarios.addWidget(benign, 1)
-        layout.addLayout(scenarios)
-        self.compression_button = button("Run benign ZIP creation", lambda: self.controller.start_lab("compression"))
-        zip_controls = row(self.compression_button,
-                           label("Creates real ZIP archives and retains the original generated text files.", "muted", True))
-        zip_controls.addStretch()
-        layout.addLayout(zip_controls)
-
-        run, run_layout = panel()
-        run_heading = row(label("Current experiment", "sectionTitle"))
-        run_heading.addStretch()
-        self.lab_status = label("IDLE", "statusBadge")
-        run_heading.addWidget(self.lab_status)
-        run_layout.addLayout(run_heading)
-        run_body = QHBoxLayout()
-        self.lab_gauge = RiskGauge()
-        self.lab_gauge.setFixedSize(150, 150)
-        run_body.addWidget(self.lab_gauge)
-        progress_group = QVBoxLayout()
-        self.lab_description = label("Choose a scenario to begin", "bodyStrong")
-        progress_group.addWidget(self.lab_description)
-        self.lab_progress = QProgressBar()
-        self.lab_progress.setRange(0, 60)
-        self.lab_progress.setValue(0)
-        self.lab_progress.setTextVisible(False)
-        self.lab_progress.setFixedHeight(5)
-        progress_group.addWidget(self.lab_progress)
-        self.lab_progress_label = label("0 / 60 generated files changed", "muted")
-        progress_group.addWidget(self.lab_progress_label)
-        self.lab_path_label = label("A new disposable workspace is created for every run.", "muted", True)
-        self.lab_path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        progress_group.addWidget(self.lab_path_label)
-        run_body.addLayout(progress_group, 1)
-        run_layout.addLayout(run_body)
-        controls = QHBoxLayout()
-        self.pause_button = button("Pause worker", lambda: self.controller.pause_lab())
-        self.resume_button = button("Release worker", self.controller.resume_lab, "primary")
-        self.stop_button = button("Stop experiment", self.controller.stop_lab, "danger")
-        controls.addWidget(self.pause_button)
-        controls.addWidget(self.resume_button)
-        controls.addWidget(self.stop_button)
-        controls.addStretch()
-        run_layout.addLayout(controls)
-        self.release_note = label("Manual pause is limited to this verified worker. Simulation mode is an explicit opt-in in Settings. Release bypasses automatic pause for the rest of the run.", "muted", True)
-        run_layout.addWidget(self.release_note)
-        layout.addWidget(run)
-
-        metrics = QHBoxLayout()
-        metrics.setSpacing(14)
-        self.latency_card = StatCard("DETECTION LATENCY", "—", "First event → first high-risk result", "activity")
-        self.impact_card = StatCard("CHANGES AT PAUSE", "—", "Completed fixture changes observed", "file")
-        self.peak_card = StatCard("PEAK RISK", "—", "Highest score during this experiment", "shield")
-        metrics.addWidget(self.latency_card, 1)
-        metrics.addWidget(self.impact_card, 1)
-        metrics.addWidget(self.peak_card, 1)
-        layout.addLayout(metrics)
-        layout.addWidget(label("These are functional demo measurements. Detection accuracy, false-positive rates, independent file impact, and Windows performance require the evaluation protocol in docs/EVALUATION_PLAN.md.", "muted", True))
-        layout.addStretch()
+        """Simulation Lab (M7-C.3): presentation of the existing controlled lab. The four controls call
+        the same existing controller methods as before; nothing starts unless a Run button is used."""
+        self.simulation_page = SimulationLabPage(
+            start=lambda scenario: self.controller.start_lab(scenario),
+            pause=lambda: self.controller.pause_lab(),            # manual pause (automatic=False)
+            release=lambda: self.controller.resume_lab(),
+            stop=lambda: self.controller.stop_lab())
+        page = self.simulation_page
+        # Existing attribute names, kept for callers and tests.
+        self.suspicious_button = page.suspicious_button
+        self.benign_button = page.benign_button
+        self.compression_button = page.compression_button
+        self.pause_button = page.pause_button
+        self.resume_button = page.resume_button
+        self.stop_button = page.stop_button
+        self.lab_status = page.status_pill
+        self.lab_gauge = page.gauge
+        self.lab_description = page.title_label
+        self.lab_progress = page.progress
+        self.lab_progress_label = page.progress_label
+        self.lab_path_label = page.worker_label
+        self.lab_mode_label = page.mode_label
+        self.release_note = page.release_note
+        self.latency_card = page.latency_card
+        self.impact_card = page.impact_card
+        self.peak_card = page.peak_card
         return page
 
     def _settings_page(self) -> QWidget:
@@ -1277,8 +1221,7 @@ class MainWindow(QMainWindow):
         self.folder_label.setText(str(c.folder) if c.folder else "No folder selected")
         # Controller.observed_files covers the application run (never reset per session), capped.
         self.files_card.set_value(*files_observed_text(len(c.observed_files)))
-        mode = "Simulation" if c.settings.get("response_mode") == "simulation" else "Alert-only"
-        self.lab_mode_label.setText("Simulation mode · automatic pause may be considered after separate safety checks." if mode == "Simulation" else "Alert-only mode · simulations run without automatic process actions.")
+        self.refresh_lab()   # configuration rows follow the current settings and policy
         self.resource_label.setText(f"APP CPU  {c.cpu_percent:.1f}%    ·    MEMORY  {c.memory_mb:.0f} MB")
         if c.monitor_starting or c.monitoring or c.folder != self._start_failure_folder:
             self._start_failure = None   # a new attempt (or a different folder) supersedes a start failure
@@ -1518,33 +1461,10 @@ class MainWindow(QMainWindow):
                 "assessment; they are not zero scores.")
 
     def refresh_lab(self) -> None:
+        """Render the recorded lab state (no storage query; presentation only)."""
         c = self.controller
-        lab = c.lab
-        active = c.lab_active
-        self.suspicious_button.setEnabled(not active)
-        self.benign_button.setEnabled(not active)
-        self.compression_button.setEnabled(not active)
-        self.pause_button.setEnabled(active and lab["status"] == "Running")
-        self.resume_button.setEnabled(active and lab["status"] == "Contained")
-        self.stop_button.setEnabled(active)
-        self.lab_status.setText(lab["status"].upper())
-        self.lab_progress.setMaximum(lab["total"])
-        self.lab_progress.setValue(lab["completed"])
-        progress_unit = "ZIP archives created" if lab["scenario"] == "compression" else "generated files changed"
-        self.lab_progress_label.setText(f"{lab['completed']} / {lab['total']} {progress_unit}")
-        scenario = {"suspicious": "Rapid modification burst", "benign": "Ordinary bulk text edits",
-                    "compression": "Legitimate ZIP creation"}.get(lab["scenario"], "Controlled workload")
-        self.lab_description.setText(f"{scenario} · PID {lab['pid']}" if lab["pid"] else "Choose a scenario to begin")
-        self.lab_path_label.setText(lab["root"] or "A new disposable workspace is created for every run.")
-        peak = lab["peak_score"]
-        self.lab_gauge.set_score(peak, "PEAK RISK" if lab["scenario"] else "AWAITING RUN")
-        self.peak_card.set_value(str(peak) if lab["scenario"] else "—")
-        latency = None
-        if lab["first_event_at"] is not None and lab["first_high_at"] is not None:
-            latency = max(0, lab["first_high_at"] - lab["first_event_at"])
-        self.latency_card.set_value(f"{latency:.2f}s" if latency is not None else "—")
-        impact = lab["files_at_containment"]
-        self.impact_card.set_value(str(impact) if impact is not None else "—")
+        self.simulation_page.apply(lab_view(c.lab, c.lab_active, c.detection_policy,
+                                            c.settings.get("response_mode")))
         self._tables_dirty = True
 
     def mark_tables_dirty(self, *_args) -> None:
