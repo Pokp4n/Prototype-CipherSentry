@@ -325,8 +325,39 @@ def peak_metric(view: LabView) -> Metric:
 # --- status message and pause outcome --------------------------------------------------------------------
 
 
+# A POSIX-style absolute path inside a recorded error: a "/" that starts a word (at the start, or after whitespace, a
+# quote or an opening bracket) and is followed by a first directory name and another "/" or "\" separator. The shared
+# redact_error reduces drive-letter paths only, so on Ubuntu a lab folder such as /tmp/.../data\lab\run-1 would be
+# shown in full (CI-C3-1). As in the shared rule, a path runs to the end of the line or the next quote, so a
+# directory name containing spaces is never partly shown, and the reduced form keeps only the final component.
+_PATH_OPENERS = "'\"([=,;<"
+_PATH_ENDS = "'\"\n"
+
+
+def _reduce_posix_paths(text: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] == "/" and (i == 0 or text[i - 1].isspace() or text[i - 1] in _PATH_OPENERS):
+            j = i + 1
+            while j < n and not (text[j].isspace() or text[j] in "/\\'\""):
+                j += 1
+            if j > i + 1 and j < n and text[j] in "/\\":
+                end = j
+                while end < n and text[end] not in _PATH_ENDS:
+                    end += 1
+                parts = [part for part in text[i:end].replace("\\", "/").split("/") if part]
+                out.append("…\\" + parts[-1])
+                i = end
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
 def _error(text: str) -> str:
-    return bounded(redact_error(text), ERROR_LIMIT).rstrip(".")
+    """A recorded error for display: absolute paths reduced to their final component, then bounded."""
+    return bounded(redact_error(_reduce_posix_paths(str(text))), ERROR_LIMIT).rstrip(".")
 
 
 def status_message(view: LabView) -> str:

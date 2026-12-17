@@ -225,6 +225,67 @@ def test_sl_b8_recorded_errors_are_shown_bounded_and_path_reduced():
     assert sim.message_tone(view(status="Running", suspension_failures=1)) == "danger"
 
 
+# CI-C3-1: CI run #40 (Ubuntu) showed a recorded error whose lab folder was a POSIX temporary directory followed by
+# Windows-style separators; the shared drive-letter rule did not reduce it. Synthetic, harmless path strings only.
+CI40_MIXED = "/tmp/pytest-of-runner/pytest-0/simulation0/data\\lab"
+PATH_CASES = [
+    ("C:\\Users\\Analyst\\AppData\\Local\\CipherSentry\\data\\lab", "\\"),      # Windows
+    ("C:/Users/Analyst/AppData/Local/CipherSentry/data/lab", "/"),             # Windows, forward slashes
+    ("C:\\\\Users\\\\Analyst\\\\data\\\\lab", "\\\\"),                          # Windows, escaped repr
+    ("/tmp/pytest-of-runner/pytest-0/simulation0/data/lab", "/"),              # POSIX
+    (CI40_MIXED, "\\"),                                                        # mixed, exactly as in CI #40
+    ("/home/Analyst User/.local/share/CipherSentry/lab", "/"),                 # POSIX, space in a directory name
+]
+
+
+def shown_errors(error: str) -> list[str]:
+    """Every place the model displays a recorded error: Failed message, pause message, outcome row."""
+    pause = view(status="Running", suspension_failures=1, last_containment_error=error)
+    return [sim.status_message(view(status="Failed", error=error)), sim.status_message(pause),
+            dict(sim.outcome_rows(pause))["Last pause error"]]
+
+
+@pytest.mark.parametrize("directory,separator", PATH_CASES)
+def test_sl_b8_ci_c3_1_paths_reduced_for_windows_posix_and_mixed_separators(directory, separator):
+    error = f"Worker exited without a validated completion in {directory}{separator}run-1"
+    texts = shown_errors(error)
+    for text in texts:
+        assert directory not in text and directory.replace("\\\\", "\\") not in text, text
+        assert "run-1" in text, text
+    # The meaning is kept: the same sentence, with the folder reduced to the run identifier.
+    assert texts[0] == ("The run did not complete. Recorded error: "
+                        "Worker exited without a validated completion in …\\run-1.")
+    assert texts[2] == "Worker exited without a validated completion in …\\run-1"
+
+
+def test_sl_b8_ci_c3_1_quoted_long_and_non_path_text():
+    quoted = shown_errors("Permission denied: '/tmp/pytest-of-runner/pytest-0/simulation0/data/lab/run-1'")
+    assert all("/tmp/" not in text and "'…\\run-1'" in text for text in quoted)
+    # The 300-character bound still applies after reduction, and the folder is never shown.
+    long = sim.status_message(view(status="Failed", error="Worker exited after " + "x" * 400
+                                   + f" in {CI40_MIXED}\\run-1 and " + "y" * 400))
+    detail = long.removeprefix("The run did not complete. Recorded error: ")
+    assert len(detail.rstrip(".")) <= sim.ERROR_LIMIT and "/tmp/" not in long and "pytest-of-runner" not in long
+    # Slashes that do not start an absolute path are left alone.
+    for plain in ("progress 3/60 files; retry and/or stop / restart", "taskkill /F was not used", "ratio 1/2"):
+        assert sim.status_message(view(status="Failed", error=plain)) == (
+            f"The run did not complete. Recorded error: {plain}.")
+    for text in quoted + [long]:
+        assert forbidden_terms_in(text) == [], text
+
+
+def test_sl_b8_ci_c3_1_windows_error_presentation_unchanged():
+    """For drive-letter paths and path-free text the display equals the accepted shared rule exactly."""
+    from ciphersentry.ui.explanations import bounded, redact_error
+    for error in ("Worker exited at C:\\Users\\Analyst\\lab\\run-9 " + "x" * 900,
+                  "[WinError 5] Access is denied: 'C:\\Users\\Analyst\\lab\\run-2\\a.txt'",
+                  "Worker exited in C:/Users/Analyst/lab/run-3", "the suspend attempt failed: denied",
+                  "identity revalidation failed before any attempt: worker identity changed"):
+        expected = bounded(redact_error(error), sim.ERROR_LIMIT).rstrip(".")
+        assert sim.status_message(view(status="Failed", error=error)) == (
+            f"The run did not complete. Recorded error: {expected}.")
+
+
 def test_sl_b_status_message_rules():
     assert sim.status_message(view()).startswith("Choose one of the three controlled workloads.")
     assert "Nothing runs until you select Run scenario" in sim.status_message(view())
@@ -586,6 +647,23 @@ def test_sl_b8_failed_state_shows_the_redacted_recorded_error(ui, monkeypatch):
     assert text.startswith("The run did not complete. Recorded error: ")
     assert str(controller.data_dir) not in text and "run-1" in text
     assert page.message.property("tone") == "danger" and page.status_pill.property("tone") == "danger"
+
+
+def test_sl_b8_ci_c3_1_page_hides_a_posix_style_lab_folder_on_every_platform(ui, monkeypatch):
+    """The CI #40 condition (a POSIX data folder with Windows separators), reproduced on any host."""
+    app, controller, window, page = ui
+    fake_lab(monkeypatch, controller, False, status="Failed", scenario="benign",
+             error=f"Worker exited without a validated completion in {CI40_MIXED}\\run-1",
+             suspension_failures=1, last_containment_error=f"resume failed: {CI40_MIXED}\\run-1\\worker.lock")
+    window.refresh_lab()
+    text = page.message_label.toPlainText()
+    assert text.startswith("The run did not complete. Recorded error: "
+                           "Worker exited without a validated completion in …\\run-1.")
+    assert "Last recorded error: resume failed: …\\worker.lock." in text
+    row = page.outcome_rows.value("Last pause error")
+    for shown in (text, row):
+        assert "/tmp/" not in shown and "pytest-of-runner" not in shown and "data\\lab" not in shown, shown
+    assert page.message.property("tone") == "danger"
 
 
 def test_sl_c1_layout_without_clipping_at_both_sizes(ui, monkeypatch):
