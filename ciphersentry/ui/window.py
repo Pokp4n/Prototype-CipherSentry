@@ -34,6 +34,8 @@ from .history import (
 )
 from .investigation import ALERT, ETW_LOOKUP_LIMIT, EVENT, TECHNICAL_ALERT_HEADING
 from .investigation_page import InvestigationPage
+from .learning_content import LINK_TARGETS
+from .learning_page import LearningPage
 from .navigation import (
     GROUPS, PAGE_BY_INDEX, PAGE_BY_KEY, PAGES, PLANNED_DESCRIPTION, PageSpec, accent_for,
     pages_in_stack_order, resolve_page_key,
@@ -225,7 +227,8 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         builders = {"overview": self._overview, "file_activity": self._events_page,
                     "simulation": self._lab_page, "settings": self._settings_page,
-                    "alerts": self._alerts_page, "investigation": self._investigation_page}
+                    "alerts": self._alerts_page, "investigation": self._investigation_page,
+                    "learning": self._learning_page}
         self.planned_pages: dict[str, EmptyState] = {}
         # Historical insertion order is preserved (see navigation.py).
         for spec in pages_in_stack_order():
@@ -270,6 +273,17 @@ class MainWindow(QMainWindow):
         self.investigation_page.navigate_requested.connect(self.navigate)
         self.investigation_page.original_requested.connect(self.show_investigation_original)
         return self.investigation_page
+
+    def _learning_page(self) -> QWidget:
+        """M7-C.2: static lessons and a session-only knowledge check (presentation only)."""
+        self.learning_page = LearningPage()
+        self.learning_page.navigate_requested.connect(self._navigate_from_learning)
+        return self.learning_page
+
+    def _navigate_from_learning(self, key: str) -> None:
+        """Learning links open an allowlisted existing page and nothing else."""
+        if isinstance(key, str) and key in LINK_TARGETS:
+            self.navigate(key)
 
     def open_investigation(self, kind: str, record: dict) -> None:
         """Pin a copy of one stored record in Investigation and show the page. Events also use the

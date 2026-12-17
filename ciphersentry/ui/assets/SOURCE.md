@@ -7,9 +7,9 @@ These files are byte-for-byte copies from the CipherSentry M7 design handover v1
 
 They are original, programmatically drawn vectors supplied for this project. They contain no fonts, third-party artwork or active SVG content (script, external references, embedded images or styles).
 
-Only the 13 assets selected for M7-B.1 are bundled. Mascots, illustrations, the PNG logo and the remaining icons are added in the M7 stage that first uses them.
+The 13 assets selected for M7-B.1 are bundled, plus 11 added for the M7-C.2 Learning Centre: the six Sentry poses and five lesson icons (`activity`, `repeat`, `chart`, `file`, `lock`). Illustrations, the PNG logo and the remaining icons are added in the M7 stage that first uses them.
 
-All icons share a single stroke colour, `#A3B6C9`. At runtime, `ciphersentry/ui/assets.py` replaces that colour with a validated design token. The files themselves are never modified.
+All icons share a single stroke colour, `#A3B6C9`. At runtime, `ciphersentry/ui/assets.py` replaces that colour with a validated design token. The Sentry poses are full-colour illustrations and are drawn unchanged. The files themselves are never modified.
 
 | Bundled path | Source (design package) | Bytes | SHA-256 |
 |---|---|---|---|
@@ -26,3 +26,14 @@ All icons share a single stroke colour, `#A3B6C9`. At runtime, `ciphersentry/ui/
 | `icons/info.svg` | `Icons/info.svg` | 253 | `0f997500793ecc01fd3d497f22e8eabd276996ccada39771c4d7497225e1e916` |
 | `icons/warning.svg` | `Icons/warning.svg` | 237 | `2e99c9c246647c018a819e928b5136971a66dc33c83ab171824972920c5cfc82` |
 | `icons/check.svg` | `Icons/check.svg` | 248 | `087e4f83d3fd040f5b9077538054d16c4a4ae4a7b4dc9e11eb1c9a988cb6e032` |
+| `icons/activity.svg` | `Icons/activity.svg` | 226 | `fd291728f1d8562e4bab2992f5ae39b8fcc8a71a0bc0cdd50a7a0b6fa0cf0b08` |
+| `icons/repeat.svg` | `Icons/repeat.svg` | 246 | `b1f30ef7e43f10422804c66e0f0dfbb38c42a14b582c6cc2bd6fb7961890db26` |
+| `icons/chart.svg` | `Icons/chart.svg` | 232 | `e3f1862dee080e229035f2d952e84ede85fd7f26843894dd7a7566ee4c19ccde` |
+| `icons/file.svg` | `Icons/file.svg` | 246 | `415d38d01d27e81b1af0bcc49083573843e85b521a7f261de3debbe9c13261f8` |
+| `icons/lock.svg` | `Icons/lock.svg` | 277 | `29e38d2ee817ec0d0956d30fefbef2ed31ef54a063a5ec46f7100a84dadb7a4f` |
+| `mascot/sentry_welcome.svg` | `Mascot/sentry_welcome.svg` | 1132 | `e2c0004087b042abd7121379f6997bea1e20148df21df195d63454d8f128d1c6` |
+| `mascot/sentry_teaching.svg` | `Mascot/sentry_teaching.svg` | 1220 | `67f5558f60e66f9155367c9c1bb6819bb02d5590d4fd6b316073710a8b58b9b5` |
+| `mascot/sentry_guidance.svg` | `Mascot/sentry_guidance.svg` | 1205 | `0753215260065c6c0ef34d186216f1e12543c775857b45138025ae0a995c89a1` |
+| `mascot/sentry_investigating.svg` | `Mascot/sentry_investigating.svg` | 1226 | `fad97fb2498aac7d9ab8103ec05f9beebb0e3ee8878fa5b5b83fe4be2457ecd3` |
+| `mascot/sentry_encouragement.svg` | `Mascot/sentry_encouragement.svg` | 1118 | `6e9990f0e07679d3130b9723a37e09ddcc9b9f9d0349a073e3ef33d20bc0e8f3` |
+| `mascot/sentry_experiment.svg` | `Mascot/sentry_experiment.svg` | 1190 | `1836a719229de79c494acfc4e3b888573081b768070d8903f9f1b8dc98fa676a` |

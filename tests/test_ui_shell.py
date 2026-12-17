@@ -34,7 +34,7 @@ EXPECTED_PAGES = [
     ("file_activity", "File Activity", "monitor", 1, True),
     ("alerts", "Security Alerts", "monitor", 4, True),
     ("investigation", "Investigation", "investigate", 5, True),     # M7-C.1 (OD-7: was False)
-    ("learning", "Learning Centre", "learn", 6, False),
+    ("learning", "Learning Centre", "learn", 6, True),              # M7-C.2
     ("simulation", "Simulation Lab", "learn", 2, True),
     ("settings", "Settings", "configure", 3, True),
 ]
@@ -53,6 +53,18 @@ EXPECTED_ASSETS = {
     "icons/info.svg": "0f997500793ecc01fd3d497f22e8eabd276996ccada39771c4d7497225e1e916",
     "icons/warning.svg": "2e99c9c246647c018a819e928b5136971a66dc33c83ab171824972920c5cfc82",
     "icons/check.svg": "087e4f83d3fd040f5b9077538054d16c4a4ae4a7b4dc9e11eb1c9a988cb6e032",
+    # M7-C.2 Learning Centre.
+    "icons/activity.svg": "fd291728f1d8562e4bab2992f5ae39b8fcc8a71a0bc0cdd50a7a0b6fa0cf0b08",
+    "icons/repeat.svg": "b1f30ef7e43f10422804c66e0f0dfbb38c42a14b582c6cc2bd6fb7961890db26",
+    "icons/chart.svg": "e3f1862dee080e229035f2d952e84ede85fd7f26843894dd7a7566ee4c19ccde",
+    "icons/file.svg": "415d38d01d27e81b1af0bcc49083573843e85b521a7f261de3debbe9c13261f8",
+    "icons/lock.svg": "29e38d2ee817ec0d0956d30fefbef2ed31ef54a063a5ec46f7100a84dadb7a4f",
+    "mascot/sentry_welcome.svg": "e2c0004087b042abd7121379f6997bea1e20148df21df195d63454d8f128d1c6",
+    "mascot/sentry_teaching.svg": "67f5558f60e66f9155367c9c1bb6819bb02d5590d4fd6b316073710a8b58b9b5",
+    "mascot/sentry_guidance.svg": "0753215260065c6c0ef34d186216f1e12543c775857b45138025ae0a995c89a1",
+    "mascot/sentry_investigating.svg": "fad97fb2498aac7d9ab8103ec05f9beebb0e3ee8878fa5b5b83fe4be2457ecd3",
+    "mascot/sentry_encouragement.svg": "6e9990f0e07679d3130b9723a37e09ddcc9b9f9d0349a073e3ef33d20bc0e8f3",
+    "mascot/sentry_experiment.svg": "1836a719229de79c494acfc4e3b888573081b768070d8903f9f1b8dc98fa676a",
 }
 
 BAD_TARGETS = ["unknown", "", "Overview", "OVERVIEW", 7, -1, 99, True, False, None, 1.0, b"overview"]
@@ -97,7 +109,7 @@ def test_registry_has_seven_destinations_in_design_order_and_historical_indices(
                                              3: "settings", 4: "alerts"}
     assert [p.stack_index for p in navigation.pages_in_stack_order()] == list(range(7))
     planned = {p.key: p.planned_stage for p in navigation.PAGES if not p.implemented}
-    assert planned == {"learning": "M7-C.2"}                          # M7-C.1 implemented (OD-7)
+    assert planned == {}                                              # M7-C.1 (OD-7) and M7-C.2 implemented
 
 
 @pytest.mark.parametrize("target", BAD_TARGETS)
@@ -168,14 +180,24 @@ def test_status_badge_text_is_unchanged(shell):
 
 # --- honest planned pages -----------------------------------------------------
 
-@pytest.mark.parametrize("key, stage, buttons", [
-    # M7-C.1 (OD-7): Investigation is implemented and no longer a planned placeholder.
-    ("learning", "M7-C.2", set()),
-])
-def test_planned_pages_are_labelled_and_contain_no_data_or_functional_controls(shell, key, stage, buttons):
+def test_no_planned_placeholders_remain(shell):
+    # M7-C.1 (OD-7) implemented Investigation and M7-C.2 the Learning Centre: every destination is real.
     _app, _controller, window = shell
-    spec = navigation.PAGE_BY_KEY[key]
-    page = window.stack.widget(spec.stack_index)
+    assert window.planned_pages == {}
+    for spec in navigation.PAGES:
+        nav = window.nav_by_key[spec.key]
+        assert navigation.PLANNED_DESCRIPTION not in nav.accessibleDescription()
+        assert "Planned" not in nav.toolTip()
+
+
+def test_planned_placeholder_contract_is_kept(shell):
+    """The placeholder builder stays honest for any later planned destination (synthetic spec)."""
+    _app, _controller, window = shell
+    stage = "M7-X"
+    spec = navigation.PageSpec("example", "Example Page", "learn", "learning_centre", "file", 99, "Example Page",
+                               "Planned for a later stage.", implemented=False, planned_stage=stage,
+                               planned_body="Lessons are planned for a later stage. Nothing is shown yet.")
+    page = window._planned_page(spec)
     texts = label_texts(page)
     assert f"{spec.label} is not yet implemented" in texts
     assert f"PLANNED · {stage}" in texts
@@ -183,12 +205,10 @@ def test_planned_pages_are_labelled_and_contain_no_data_or_functional_controls(s
     for kind in (QTableWidget, QAbstractSpinBox, QCheckBox, QComboBox, QSlider, QLineEdit,
                  QProgressBar, QTextEdit):
         assert page.findChildren(kind) == [], kind
-    assert {b.text() for b in page.findChildren(QPushButton)} == buttons
+    assert {b.text() for b in page.findChildren(QPushButton)} == set()
     # No invented numbers: the only digits are in the stage name.
-    assert not re.search(r"\d", re.sub(r"M7-C\.\d", "", " ".join(texts)))
-    nav = window.nav_by_key[key]
-    assert navigation.PLANNED_DESCRIPTION in nav.accessibleDescription()
-    assert stage in nav.toolTip()
+    assert not re.search(r"\d", re.sub(r"M7-X", "", " ".join(texts)))
+    assert window.planned_pages.pop("example").parent() is not None
 
 
 def test_investigation_placeholder_links_only_navigate(shell):
@@ -222,6 +242,22 @@ def test_navigation_never_calls_controller_actions_or_changes_settings(shell, mo
     for button in page.findChildren(QPushButton):
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
     app.processEvents()
+    # M7-C.2: every Learning Centre button, in every view, only changes what is shown.
+    learning = window.learning_page
+    clicked = 0
+    for opener in [learning.show_home, *(lambda n=n: learning.open_module(n) for n in range(1, 7)),
+                   learning.open_quiz]:
+        opener()
+        for button in learning.current.findChildren(QPushButton):
+            window.navigate("learning")
+            opener()
+            if learning.quiz.isVisible() and learning.quiz.selected is None:
+                learning.quiz.options[0].radio.click()
+            if button.isVisibleTo(learning) and button.isEnabled():
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                clicked += 1
+        app.processEvents()
+    assert clicked > 40
     assert calls == []
     assert json.dumps(controller.settings, sort_keys=True, default=str) == settings_before
     assert controller.settings["response_mode"] == "alert_only"
@@ -378,7 +414,8 @@ def test_stylesheet_keeps_existing_selectors_and_uses_only_token_colours():
     assert "$" not in STYLESHEET
 
 
-@pytest.mark.parametrize("module", ["window.py", "widgets.py", "navigation.py", "assets.py"])
+@pytest.mark.parametrize("module", ["window.py", "widgets.py", "navigation.py", "assets.py",
+                                    "learning_page.py", "learning_content.py"])
 def test_ui_modules_contain_no_hard_coded_colours(module):
     source = (REPO / "ciphersentry" / "ui" / module).read_text(encoding="utf-8")
     assert not re.findall(r"#[0-9A-Fa-f]{6}\b", source.replace('b"#A3B6C9"', ""))

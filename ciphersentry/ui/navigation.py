@@ -57,10 +57,7 @@ PAGES: tuple[PageSpec, ...] = (
     PageSpec("investigation", "Investigation", "investigate", "investigation", "file", 5,
              "Investigation", "Examine one stored record's recorded evidence, read-only."),
     PageSpec("learning", "Learning Centre", "learn", "learning_centre", "file", 6,
-             "Learning Centre", "Planned for M7-C.2. Not yet implemented.",
-             implemented=False, planned_stage="M7-C.2",
-             planned_body=("Six lessons and a knowledge check are planned for M7-C.2. No lesson content, "
-                           "progress or quiz results are shown yet.")),
+             "Learning Centre", "Discover. Understand. Stay safer."),
     PageSpec("simulation", "Simulation Lab", "learn", "simulation_lab", "flask", 2,
              "Simulation Lab", "Observe behavioural evidence in a controlled experiment."),
     PageSpec("settings", "Settings", "configure", "settings", "settings", 3,

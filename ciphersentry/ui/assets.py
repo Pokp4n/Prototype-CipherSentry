@@ -22,7 +22,10 @@ DESIGN_STROKE = b"#A3B6C9"   # the single stroke colour used by every design ico
 ICON_NAMES = frozenset({
     "overview", "file_activity", "security_alerts", "investigation", "learning_centre",
     "simulation_lab", "settings", "shield", "info", "warning", "check",
+    "activity", "repeat", "chart", "file", "lock",
 })
+# Approved Sentry learning-guide poses (M7-C.2). Full-colour illustrations, never recoloured.
+MASCOT_POSES = frozenset({"welcome", "teaching", "guidance", "investigating", "encouragement", "experiment"})
 LOGO_SVG = "cipher_shield.svg"
 LOGO_ICO = "CipherSentry.ico"
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}")
@@ -44,6 +47,12 @@ def icon_path(name: str) -> Path | None:
     if not isinstance(name, str) or name not in ICON_NAMES:
         return None
     return _contained(ASSET_ROOT / "icons" / f"{name}.svg")
+
+
+def mascot_path(pose: str) -> Path | None:
+    if not isinstance(pose, str) or pose not in MASCOT_POSES:
+        return None
+    return _contained(ASSET_ROOT / "mascot" / f"sentry_{pose}.svg")
 
 
 def logo_svg_path() -> Path | None:
@@ -76,6 +85,12 @@ def icon_svg(name: str, color: str) -> bytes | None:
     if data is None or data.count(DESIGN_STROKE) != 1:
         return None
     return data.replace(DESIGN_STROKE, color.upper().encode("ascii"))
+
+
+@lru_cache(maxsize=8)
+def mascot_svg(pose: str) -> bytes | None:
+    """Return the named Sentry pose SVG unchanged, or None."""
+    return _read_svg(mascot_path(pose))
 
 
 @lru_cache(maxsize=1)

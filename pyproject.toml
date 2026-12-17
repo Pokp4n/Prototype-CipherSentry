@@ -21,7 +21,7 @@ ciphersentry = "ciphersentry.__main__:main"
 include = ["ciphersentry*"]
 
 [tool.setuptools.package-data]
-"ciphersentry.ui" = ["assets/SOURCE.md", "assets/logo/*", "assets/icons/*.svg"]
+"ciphersentry.ui" = ["assets/SOURCE.md", "assets/logo/*", "assets/icons/*.svg", "assets/mascot/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
