@@ -2,6 +2,7 @@
 import unittest
 from types import SimpleNamespace
 
+from ciphersentry.engine import RiskConfig
 from ciphersentry.response import evaluate_response
 
 
@@ -12,6 +13,10 @@ def assessment(**changes):
         "eligible_for_containment": True, "attribution": "cooperative_lab",
         "features": {"process_context": {"pid": 43210, "create_time": 1000.25,
                      "executable": "C:\\Python312\\python.exe", "name": "python.exe", "parent_pid": 43200}},
+        # ESR-1B: a real assessment always records its configuration. The fixture now
+        # states it explicitly (Policy A); a missing configuration fails closed
+        # (tests/test_esr1b_policy_authorization.py).
+        "config": RiskConfig().to_dict(),
     }
     values.update(changes)
     return SimpleNamespace(**values)
