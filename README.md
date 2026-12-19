@@ -1,141 +1,258 @@
+<div align="center">
+
+<img src="ciphersentry/ui/assets/logo/cipher_shield.svg" alt="CipherSentry Logo" width="110">
+
 # CipherSentry
 
-**An explainable behavioural ransomware-like activity research prototype for Windows endpoints.**
+### An Explainable Behavioural Ransomware Detection and Adaptive Containment System for Windows Endpoints
 
-CipherSentry is a native Python + PySide6 desktop application. It combines real folder notifications, configurable behavioural rules, local evidence history, and harmless controlled experiments. The updated prototype preserves the existing application and defaults to **alert-only**: a high score does not itself authorize a process action.
+**DETECT · EXPLAIN · RESPOND**
 
-![CipherSentry dashboard](docs/screenshots/overview.png)
+![Platform](https://img.shields.io/badge/Platform-Windows-0078D4)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB)
+![GUI](https://img.shields.io/badge/GUI-PySide6-41CD52)
+![Database](https://img.shields.io/badge/Database-SQLite-003B57)
+![Status](https://img.shields.io/badge/Status-FYP1_Research_Prototype-5BD9B1)
 
-## Run on Windows
+**Final Year Project | Project ID: 18021D | System Development**
 
-Install **64-bit Python 3.12**, including the Python launcher, from [python.org](https://www.python.org/downloads/windows/). In Command Prompt, open this project folder and run:
+Kulliyyah of Information and Communication Technology
+International Islamic University Malaysia (IIUM)
 
-```bat
-setup_windows.bat
-run_windows.bat
+</div>
+
+---
+
+<div align="center">
+  <img src="docs/screenshots/m7-overview.png" alt="CipherSentry Overview Dashboard" width="100%">
+  <p><em>CipherSentry desktop interface — FYP1 prototype.</em></p>
+</div>
+
+## 1. About CipherSentry
+
+CipherSentry is a Windows desktop research prototype that combines behavioural ransomware detection, explainable risk assessment and safety-controlled adaptive containment.
+
+The project addresses three main challenges:
+
+- Distinguishing suspicious file behaviour from legitimate activities.
+- Investigating the process responsible for suspicious file modifications.
+- Providing understandable security decisions and appropriate responses.
+
+CipherSentry aims to make suspicious file activities easier to investigate, security decisions easier to understand and ransomware detection concepts more accessible.
+
+> CipherSentry is an academic research prototype, not a commercial antivirus or endpoint protection product.
+
+## 2. Key Features
+
+| Feature                      | Description                                                                                  |
+| ---------------------------- | -------------------------------------------------------------------------------------------- |
+| Behavioural Detection        | Monitors file activities within user-selected folders using multiple behavioural indicators. |
+| Explainable Risk Assessment  | Presents risk scores, indicator contributions and supporting evidence.                       |
+| Security Alerts              | Records suspicious activities and security assessments.                                      |
+| Investigation                | Provides historical evidence, risk breakdowns and response records.                          |
+| Process Attribution Research | Investigates Windows process correlation using experimental ETW evidence.                    |
+| Adaptive Containment         | Supports safety-controlled responses within authorised Simulation Lab experiments.           |
+| Learning Centre              | Provides educational modules and interactive knowledge assessments.                          |
+| Simulation Lab               | Supports harmless, controlled behavioural experiments.                                       |
+
+<div align="center">
+  <img src="docs/screenshots/m7-investigation.png" alt="CipherSentry Investigation Interface" width="100%">
+  <p><em>Explainable security decisions and historical evidence investigation.</em></p>
+</div>
+
+## 3. How It Works
+
+CipherSentry analyses observed file activities within a ten-second observation window.
+
+```mermaid
+flowchart TD
+    A[File Activity Monitoring] --> B[Behavioural Analysis]
+    B --> C[Risk Assessment]
+    C --> D[Explainable Security Decisions]
+    D --> E[Response Policy and Safety Checks]
+    D --> F[Local Evidence History]
+    E --> G[Alert-only or Eligible Lab Response]
 ```
 
-Equivalent commands are:
+### Behavioural Indicators
+
+| Indicator                   | Maximum Points |
+| --------------------------- | -------------: |
+| File modification frequency |             30 |
+| Entropy change              |             35 |
+| Repeated file operations    |             25 |
+| Directory spread            |             10 |
+| Process context             |    Descriptive |
+| **Total**                   |        **100** |
+
+### Risk Classification
+
+| Risk Level | Score  |
+| ---------- | ------ |
+| Low        | 0–39   |
+| Uncertain  | 40–74  |
+| High       | 75–100 |
+
+The frozen Policy A baseline combines four scored indicators with descriptive process context. Additional statistical and file-content evidence supports research and investigation.
+
+Risk scores represent observed behavioural evidence, not the probability of ransomware infection.
+
+## 4. Research and Evaluation
+
+CipherSentry is developed through literature review, iterative development and controlled evaluation.
+
+Its research foundation includes:
+
+- Published studies on entropy and chi-square analysis.
+- NapierOne offline file-content evaluation.
+- ShieldFS research on behavioural detection and mitigation.
+- RIFO dataset analysis.
+- Research on ransomware detection and I/O overhead.
+
+### Preliminary Results
+
+The initial controlled behavioural evaluation consisted of 32 workload repetitions, including 18 benign and 14 ransomware-like scenarios.
+
+| Metric    | Result |
+| --------- | -----: |
+| Accuracy  |  71.9% |
+| Precision |  77.8% |
+| Recall    |  50.0% |
+| F1 Score  |  60.9% |
+
+These preliminary results are based on controlled synthetic workloads and do not establish real-world ransomware detection accuracy.
+
+Further research findings and evaluation details are available in the project documentation.
+
+## 5. Technology Stack
+
+| Technology     | Purpose                               |
+| -------------- | ------------------------------------- |
+| Python         | Core application and detection engine |
+| PySide6 / Qt   | Native desktop interface              |
+| QSS            | Interface styling                     |
+| watchdog       | Filesystem monitoring                 |
+| psutil         | Process and resource information      |
+| SQLite         | Local evidence storage                |
+| C# / .NET      | Experimental Windows ETW collector    |
+| PyInstaller    | Windows executable packaging          |
+| pytest         | Automated testing                     |
+| GitHub Actions | Continuous integration                |
+
+## 6. Getting Started
+
+### Requirements
+
+- Windows computer
+- Python 3.12 with Python Launcher enabled
+- Git (optional if downloading ZIP)
+- Internet connection for initial setup
+
+### Download CipherSentry
+
+Clone the repository:
+
+```powershell
+git clone https://github.com/Pokp4n/Prototype-CipherSentry.git
+cd Prototype-CipherSentry
+```
+
+Alternatively, select **Code > Download ZIP** on GitHub and extract the downloaded folder.
+
+### Option A — Windows Setup (Recommended)
+
+1. Double-click `setup_windows.bat` to install the required dependencies.
+2. Double-click `run_windows.bat` to launch CipherSentry.
+
+The setup is only required initially or when dependencies change. To reopen CipherSentry, simply run `run_windows.bat`.
+
+### Option B — Manual Setup
+
+Open PowerShell inside the project directory:
 
 ```powershell
 py -3.12 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pip check
+```
+
+Launch CipherSentry:
+
+```powershell
 .venv\Scripts\python.exe -m ciphersentry
 ```
 
-The supported folder/lab workflow requires ordinary access to the selected files and the application's own child process, not administrator privileges. The initial installation downloads pinned dependencies; application evidence and communication stay local. No FastAPI server, browser frontend, cloud account, or API key is required.
+### Windows Executable
 
-The development host is Linux. Linux/offscreen Qt checks do not establish Windows correctness. Windows installation, notification behaviour, process control, and performance must still be checked on your Windows test machine. No prebuilt Windows `.exe` is committed. `scripts/build_windows_etw_package.ps1` builds a combined package (GUI plus the experimental ETW collector at `etw\LiveEtwStreamer.exe`); it has been built on one development machine only. The build script runs the collector's synthetic `--self-test` once to check the copied file (no ETW session is started). The packaged GUI reports whether the collector file is present, but it never runs the collector or starts ETW collection, and a present file is not treated as verified or working.
+Initial executable packaging is implemented using PyInstaller. Final standalone distribution and clean-machine validation remain planned for M8.
 
-## Try the updated workflow
+## 7. Safety and Research Scope
 
-1. Open **Settings**. The response policy starts in **alert-only** mode. Earlier settings from the first prototype are also migrated to alert-only; automatic lab response requires a new explicit opt-in.
-2. Open **Simulation lab** and run **Rapid modification burst**. It creates 60 disposable files in a new directory and changes them to deterministic high-entropy bytes. No encryption or malware is used. By default the workload continues even if its assessment reaches High risk.
-3. Review **Overview**, **Event explorer**, and **Security alerts**. Inspect the measured indicators, missing evidence, and reason containment was or was not attempted. Acknowledging an alert records a review action; it does not mark a process safe or remove evidence.
-4. Run **Ordinary bulk text edits** and **Run benign ZIP creation** as benign controls. The ZIP workload uses real standard-library archive compression, retains its dummy originals, and records newly created archives with unknown before-entropy. These simple controls do not replace testing representative archive tools, legitimate encryption, backup, and other high-I/O applications.
-5. To demonstrate a real pause, explicitly enable simulation response in **Settings**, then run a fresh suspicious scenario. Only the verified lab child can be suspended. **Release worker** resumes it and bypasses automatic pause for the remainder of that run. **Stop experiment** stops only that child. Manual pause is also limited to the owned worker.
-6. For actual folder observations, select a disposable document folder with **Choose folder → Start monitoring**, then edit a test file. Ordinary folder events remain **Unattributed** because this collector cannot identify the writer.
-7. Export **JSON** for events, assessment explanations, response decisions, actions, and alerts, or **CSV** for event evidence. JSON is the input for offline ablation comparisons.
+CipherSentry is designed for authorised academic research and controlled testing.
 
-The dashboard's current score uses an expiring window. Old events leave that window, while historical assessments and alerts remain in SQLite. A Low result means limited evidence under the configured rules; it is not a safety guarantee.
+- Monitoring is restricted to user-selected folders.
+- Ordinary folder monitoring operates in alert-only mode.
+- Experimental ETW process candidates are not treated as verified writer identities.
+- A High risk score alone does not authorise containment.
+- Automatic suspension is restricted to eligible, verified application-owned Simulation Lab workers.
+- Real-world ransomware detection and containment effectiveness have not yet been established.
 
-## Five indicators and experimental settings
+Evidence is stored locally. Exported records and screenshots should be reviewed for sensitive information before sharing.
 
-| Indicator | Current measurements | Default maximum points |
-| --- | --- | ---: |
-| File modification frequency | Modification observations/s and unique modified paths/s; repeated writes to one path are distinguished | 30 |
-| Entropy change | Before/after byte-entropy samples; unavailable samples remain unknown | 35 |
-| Repeated operations | Operation counts and adjacent transition types; no mandatory fixed sequence | 25 |
-| Directory spread | Distinct immediate parent directories of modified files; nested parents each count once | 10 |
-| Process context | Known lab PID, creation time, executable, parent, and available metadata | 0 |
+## 8. Development Status
 
-These weights, the default **10-second** window, and thresholds **40 / 75** for Uncertain / High are configurable **development placeholders**, not approved or scientifically validated settings. Indicators can be disabled for comparison without rescaling other weights. Process context remains descriptive: it adds zero points even if a weight is configured, because no justified contextual risk rule is implemented. Digital signatures are marked `not_checked`; an unknown or familiar name is not used as a malware verdict. Rename suffixes are supporting operation information, not a separate fifth indicator.
+| Component                        | Status                                  |
+| -------------------------------- | --------------------------------------- |
+| Behavioural detection engine     | Implemented                             |
+| Explainable risk assessment      | Implemented                             |
+| Local evidence and investigation | Implemented                             |
+| Windows ETW integration          | Experimental implementation             |
+| Safety-controlled containment    | Implemented within controlled-lab scope |
+| Learning Centre                  | Implemented                             |
+| Simulation Lab                   | Implemented                             |
+| Settings redesign                | Planned                                 |
+| Final executable validation      | Planned                                 |
 
-## Attribution and response boundary
+**FYP1 checkpoint:** M7-C.3 — December 2026
 
-**Attribution** means identifying which process actually caused a file operation. **Context** means describing an already known process. `psutil` can collect context, but cannot turn a directory notification into reliable writer attribution.
+Windows and Ubuntu continuous integration passed at the merged FYP1 checkpoint.
 
-The live folder watcher provides path-level observations with unknown PID. The lab has cooperative instrumentation and an independently verified worker whose PID, creation time, executable, exact invocation, and launch ancestry are checked. Windows virtual environments can place an interpreter child behind the launched Python wrapper; both identities are verified separately. Those lab events are explicitly labelled `cooperative_lab`; they do not demonstrate a general Windows attribution collector. See the [Windows process identity investigation](docs/WINDOWS_PROCESS_IDENTITY_FIX.md) for the observed process tree, repair, and validation.
+[View FYP1 validation results](https://github.com/Pokp4n/Prototype-CipherSentry/actions/runs/50475095472)
 
-The risk engine produces an assessment. A separate response policy checks mode, evidence, source, stable identity, essential-process exclusions, active managed-worker state, and release state. OS control revalidates the registered child immediately before acting. Arbitrary applications are never automatically suspended or terminated by this prototype. See [Windows monitoring feasibility](docs/WINDOWS_MONITORING_FEASIBILITY.md) for the ETW investigation and decision gate.
+### Project Documentation
 
-## Architecture
+- [Feature Status](docs/FEATURE_STATUS.md)
+- [Research Alignment](docs/RESEARCH_ALIGNMENT.md)
+- [Evaluation Plan](docs/EVALUATION_PLAN.md)
+- [Detection Validation](docs/DETECTION_VALIDATION_STEP3C.md)
+- [RIFO Dataset Evaluation](docs/RIFO_DATASET_EVALUATION.md)
+- [Validation Records](docs/VALIDATION.md)
 
-```text
-PySide6 dashboard + QSS
-       │ direct Python interfaces / queued Qt signals
-       ▼
-Controller ───────── SQLite events, decisions, actions, alerts ── JSON / CSV
-       │
-       ├── Replaceable collector contract → FolderMonitor → sampled features
-       ├── Owned lab QProcess ── local JSON-lines ───────────┐
-       │                                                    ▼
-       ├── Known-PID metadata                         RiskEngine / RiskConfig
-       │                                                    │
-       └── ManagedContainment ← separate response safety ←──┘
-```
+## 9. Project Team
 
-Folder observation and its initial baseline run outside the UI thread. The controller owns UI state and SQLite writes. The engine, metadata collector, response rules, and evidence store can be tested independently of Qt.
+| Role                     | Name                                                                     |
+| ------------------------ | ------------------------------------------------------------------------ |
+| Developer and Researcher | Wan Zul 'Irfan Bin Wan Zulkifli — [Pokp4n](https://github.com/Pokp4n)    |
+| Developer and Researcher | Muhammad Ammar Amsyar Bin Mohd Azhar — [sy4rs](https://github.com/sy4rs) |
+| Project Supervisor       | Assoc. Prof. Ts. Dr. Hafizah Binti Mansor                                |
 
-## Tests and feasibility tools
+**Institution:** International Islamic University Malaysia (IIUM)
+**Faculty:** Kulliyyah of Information and Communication Technology (KICT)
+**Project ID:** 18021D
+**Category:** System Development
 
-From the repository on Windows:
+### Acknowledgement
 
-```powershell
-.venv\Scripts\python.exe -m pytest -q
-.venv\Scripts\python.exe -m scripts.attribution_probe --files 12 --output .ciphersentry\attribution-windows.json
-.venv\Scripts\python.exe -m scripts.ablation evidence.json --output .ciphersentry\ablation.json
-```
+AI-assisted tools supported selected development, research, testing and documentation activities. The project team remains responsible for reviewing, validating and maintaining the implementation and research findings.
 
-The attribution probe launches a harmless writer, records its real PID and creation time separately, and compares this ground truth with the independent folder collector. It reports observed/missing/duplicate fixture modifications, delivery delays, and attribution coverage. Unknown collector PIDs stay unknown.
+---
 
-The ablation tool replays the same exported observations with individual indicators removed. It reports score and threshold differences; it does not execute containment or establish detection accuracy. See [TESTING.md](docs/TESTING.md) for procedures and [VALIDATION.md](docs/VALIDATION.md) for recorded outcomes.
+<div align="center">
 
-An earlier local suite passed **86 tests on Linux**. That count is historical: the suite has grown since, and recent Windows runs include known timing-sensitive real-lab-worker failures, so report counts from a fresh run. A GitHub Actions matrix is included for Windows and Linux; adding that workflow is not evidence that the Windows job has passed.
+**CipherSentry**
 
-Linux development:
+Detect with evidence. Explain with clarity. Respond with care.
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-dev.txt
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m ciphersentry \
-  --data-dir .ciphersentry/headless --demo suspicious \
-  --screenshot .ciphersentry/overview.png
-```
+Developed as an academic Final Year Project at IIUM.
 
-Use the existing checkout for cloud tasks; each task already has an isolated environment. A separate Git worktree is unnecessary.
-
-## Local files and research limits
-
-Windows data defaults to `%LOCALAPPDATA%\CipherSentry`. Linux development uses `$XDG_DATA_HOME/CipherSentry` or `~/.local/share/CipherSentry`. Override this with `--data-dir PATH`.
-
-- `evidence.sqlite3`: events, explanations, response decisions, actions, and alerts; the schema migrates additively and retains historical rows.
-- `settings.json`: experimental configuration and response mode.
-- `lab/`: independently created fixture directories, retained for review.
-- `lab-results.jsonl`: completed or stopped lab-run records.
-
-No sampled file contents or raw command-line values are stored in the evidence model. Exported paths and process metadata can still be sensitive. Close the application before archiving or removing its data directory. Automatic retention is future work. CPU/memory labels sample the dashboard process, not complete system overhead.
-
-This project does not provide general antivirus coverage, ransomware family identification, file recovery/decryption, network-wide management, validated accuracy, or a zero-damage guarantee. High-entropy benign workloads and low-and-slow or partial changes remain important evaluation cases.
-
-## Project documents
-
-- [Feature status and gaps](docs/FEATURE_STATUS.md)
-- [Development plan through INNOVATEX](docs/DEVELOPMENT_PLAN.md)
-- [Research alignment](docs/RESEARCH_ALIGNMENT.md)
-- [Windows monitoring feasibility](docs/WINDOWS_MONITORING_FEASIBILITY.md)
-- [ETW evidence integrity and candidate attribution (experimental, audit-only; M5)](docs/ETW_EVIDENCE_INTEGRITY.md)
-- [Published dataset evaluation: RIFO write-range coverage (offline research; M5-D)](docs/RIFO_DATASET_EVALUATION.md)
-- [Graduated response, lab containment and detection policies (M6)](docs/ADAPTIVE_CONTAINMENT.md)
-- [Testing instructions](docs/TESTING.md)
-- [Evaluation methodology](docs/EVALUATION_PLAN.md)
-- [Labelled evaluation harness and pilot](docs/EVALUATION_HARNESS.md)
-- [Detection-rule versions (m3-v1 baseline, m3b-v2 experimental)](docs/DETECTION_RULE_VERSIONS.md)
-- [Experimental scoring rules (opt-in, alert-only; M3B Step 3B)](docs/EXPERIMENTAL_SCORING_RULES.md)
-- [Windows file sharing while the monitor samples files](docs/WINDOWS_FILE_SHARING.md)
-- [Detection validation and FYP 1 policy recommendation (M3B Step 3C)](docs/DETECTION_VALIDATION_STEP3C.md)
-- [Block-level entropy evidence (recorded, not scored)](docs/BLOCK_ENTROPY_EVIDENCE.md)
-- [Original proposal analysis](docs/PROPOSAL_ANALYSIS.md)
-
-The provided proposal and updated instructions define requirements. The listed research papers are not available here as full texts and have not been treated as verified sources of methods or results.
+</div>
